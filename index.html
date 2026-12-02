@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LEDS Insights — leds-conectafapes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <!-- Top Command Bar matching reference -->
+    <header class="topbar">
+      <div class="brand-cluster">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+            <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" fill="currentColor" fill-opacity="0.2" />
+            <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+            <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <h1>LEDS Insights</h1>
+          <span class="brand-meta" id="snapshot-meta">Carregando snapshot...</span>
+        </div>
+      </div>
+
+      <label class="command-search" for="global-search">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+        <input type="search" id="global-search" placeholder="Buscar repositório ou dev..." autocomplete="off" />
+        <kbd>⌘K</kbd>
+      </label>
+
+      <div class="topbar-actions">
+        <div class="segmented" id="period-control" role="group" aria-label="Período">
+          <button type="button" data-period="30d">30d</button>
+          <button type="button" data-period="90d">90d</button>
+          <button type="button" data-period="6m">6m</button>
+          <button type="button" data-period="1y">1a</button>
+          <button type="button" data-period="all" class="active">Tudo</button>
+        </div>
+
+        <button type="button" id="toggle-me" class="cta-pill" title="Focar apenas nas minhas estatísticas">
+          Apenas meu usuário
+        </button>
+
+        <div class="accent-picker" id="accent-picker" role="group" aria-label="Cor de destaque">
+          <button type="button" class="accent-swatch" data-color="#3B82F6" style="--swatch:#3B82F6" title="Azul" aria-label="Azul"></button>
+          <button type="button" class="accent-swatch" data-color="#8B5CF6" style="--swatch:#8B5CF6" title="Violeta" aria-label="Violeta"></button>
+          <button type="button" class="accent-swatch" data-color="#10B981" style="--swatch:#10B981" title="Esmeralda" aria-label="Esmeralda"></button>
+          <button type="button" class="accent-swatch" data-color="#F59E0B" style="--swatch:#F59E0B" title="Âmbar" aria-label="Âmbar"></button>
+          <button type="button" class="accent-swatch" data-color="#EC4899" style="--swatch:#EC4899" title="Rosa" aria-label="Rosa"></button>
+          <label class="accent-custom" title="Escolher cor personalizada">
+            <input type="color" id="accent-custom-input" value="#3B82F6" aria-label="Cor personalizada" />
+            <span class="accent-custom-ring"></span>
+          </label>
+        </div>
+
+        <button type="button" id="toggle-bots" class="icon-btn" title="Alternar bots de CI e Dependabot" aria-label="Alternar bots">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+            <rect x="5" y="7" width="14" height="12" rx="3" />
+            <path d="M12 3v4M9 12h.01M15 12h.01M9 16h6" />
+          </svg>
+          <span class="icon-btn-label" id="bots-label">Bots off</span>
+        </button>
+
+        <button type="button" id="toggle-privacy" class="icon-btn" title="Modo privacidade: anonimizar colegas e repositórios" aria-label="Modo privacidade">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="error-banner hidden"></div>
+
+    <!-- Main Bento Grid -->
+    <main class="bento-grid">
+      <!-- Row 1: 3 Cards (4 + 4 + 4) -->
+      <article class="bento-card span-4" id="card-me">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="8" r="4" />
+                <path d="M5 20a7 7 0 0 1 14 0" />
+              </svg>
+            </span>
+            <h2 id="me-heading">Meu perfil</h2>
+          </div>
+          <span class="pill-badge" id="me-rank-badge">#— na org</span>
+        </div>
+
+        <div class="triple-metrics" id="me-triple-metrics"></div>
+
+        <!-- Concentric Orbital Radar matching reference "Transactions" card -->
+        <div class="orbital-stage" id="me-orbital-stage"></div>
+      </article>
+
+      <article class="bento-card span-4" id="card-kpis">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M4 18V6M10 18V10M16 18V4M22 18v-7" />
+              </svg>
+            </span>
+            <h2>Resumo da organização</h2>
+          </div>
+          <span class="pill-badge" id="scope-summary-label">—</span>
+        </div>
+
+        <div class="triple-metrics" id="org-triple-metrics"></div>
+
+        <div class="stacked-layers" id="org-stacked-layers"></div>
+      </article>
+
+      <article class="bento-card span-4" id="card-rhythm">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <rect x="3" y="4" width="18" height="17" rx="3" />
+                <path d="M8 2v4M16 2v4M3 10h18" />
+              </svg>
+            </span>
+            <h2>Ritmo semanal</h2>
+          </div>
+          <span class="pill-badge" id="peak-day-badge">—</span>
+        </div>
+
+        <div class="capsule-bars-wrap" id="rhythm-chart"></div>
+      </article>
+
+      <!-- Row 2: 2 Wide Cards (6 + 6) -->
+      <article class="bento-card span-6" id="card-flow">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M4 7h5c3 0 3 10 6 10h5M4 17h5c3 0 3-10 6-10h5" />
+              </svg>
+            </span>
+            <h2>Fluxo por domínio</h2>
+          </div>
+          <div class="flow-headline-stats" id="flow-headline-stats"></div>
+        </div>
+
+        <div class="flow-stage" id="domain-flow-chart"></div>
+      </article>
+
+      <article class="bento-card span-6" id="card-velocity">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M3 17l5-5 4 3 7-8" />
+              </svg>
+            </span>
+            <h2>Fluxo de entregas</h2>
+          </div>
+          <div class="segmented segmented-sm" id="velocity-metric-mode">
+            <button type="button" data-mode="commits" class="active">Commits</button>
+            <button type="button" data-mode="prs">PRs</button>
+          </div>
+        </div>
+
+        <div class="spline-stage" id="velocity-chart"></div>
+      </article>
+
+      <!-- Row 3: Annual Activity Heatmap (12 cols) -->
+      <article class="bento-card span-12" id="card-heatmap">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <rect x="3" y="3" width="4" height="4" rx="1" />
+                <rect x="10" y="3" width="4" height="4" rx="1" />
+                <rect x="17" y="3" width="4" height="4" rx="1" />
+                <rect x="3" y="10" width="4" height="4" rx="1" />
+                <rect x="10" y="10" width="4" height="4" rx="1" />
+                <rect x="17" y="10" width="4" height="4" rx="1" />
+              </svg>
+            </span>
+            <h2>Atividade diária nas últimas 52 semanas</h2>
+          </div>
+          <div class="heatmap-controls">
+            <div class="segmented segmented-sm" id="heatmap-mode">
+              <button type="button" data-mode="org" class="active">Organização</button>
+              <button type="button" data-mode="me">Meu usuário</button>
+            </div>
+            <div class="heatmap-legend">
+              <span>Menos</span>
+              <i class="hm-cell l0"></i>
+              <i class="hm-cell l1"></i>
+              <i class="hm-cell l2"></i>
+              <i class="hm-cell l3"></i>
+              <i class="hm-cell l4"></i>
+              <span>Mais</span>
+            </div>
+          </div>
+        </div>
+        <div class="heatmap-scroll">
+          <div id="heatmap-grid" class="heatmap-grid"></div>
+        </div>
+      </article>
+
+      <!-- Row 4: PRs & Cycle Time (6) + Code Reviews (6) -->
+      <article class="bento-card span-6" id="card-prs">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="6" cy="6" r="2.5" />
+                <circle cx="6" cy="18" r="2.5" />
+                <circle cx="18" cy="18" r="2.5" />
+                <path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3" />
+              </svg>
+            </span>
+            <h2>Pull requests e cycle time</h2>
+          </div>
+          <span class="pill-badge" id="pr-merge-rate-badge">—</span>
+        </div>
+        <div id="pr-analytics" class="analytics-stack"></div>
+      </article>
+
+      <article class="bento-card span-6" id="card-reviews">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              </svg>
+            </span>
+            <h2>Revisões de código</h2>
+          </div>
+          <span class="pill-badge" id="review-total-badge">—</span>
+        </div>
+        <div id="review-analytics" class="analytics-stack"></div>
+      </article>
+
+      <!-- Filter Strip above tables matching reference -->
+      <div class="filter-strip span-12">
+        <div class="domain-tabs" id="domain-filters" role="group" aria-label="Filtrar por domínio"></div>
+
+        <div class="filter-strip-right">
+          <select id="repo-filter" class="select-control" aria-label="Filtrar por repositório">
+            <option value="all">Todos os repositórios</option>
+          </select>
+          <select id="user-filter" class="select-control" aria-label="Filtrar por contribuidor">
+            <option value="all">Todos os contribuidores</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Row 5: Contributors Table (5) + Repositories Table (7) -->
+      <article class="bento-card span-5" id="card-leaderboard">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+            </span>
+            <h2>Contribuidores</h2>
+          </div>
+          <span class="pill-badge" id="contributors-count">—</span>
+        </div>
+        <div class="table-scroll" id="leaderboard-list"></div>
+      </article>
+
+      <article class="bento-card span-7" id="card-repos">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="title-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              </svg>
+            </span>
+            <h2>Repositórios e stack</h2>
+          </div>
+          <span class="pill-badge" id="repo-count-badge">—</span>
+        </div>
+        <div class="lang-bar-wrap" id="lang-breakdown"></div>
+        <div class="table-scroll" id="repo-table-wrap"></div>
+      </article>
+    </main>
+  </div>
+
+  <div id="tooltip" class="floating-tooltip hidden" role="status"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

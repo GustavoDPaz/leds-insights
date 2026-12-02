@@ -1,0 +1,53 @@
+{
+  "org": "leds-conectafapes",
+  "me": {
+    "login": "your-github-login",
+    "displayName": "Your Name",
+    "emails": [
+      "you@example.com",
+      "your-github-login@users.noreply.github.com"
+    ],
+    "names": [
+      "Your Name",
+      "your-github-login"
+    ]
+  },
+  "botPatterns": [
+    "[bot]",
+    "dependabot",
+    "github-actions",
+    "renovate",
+    "semantic-release",
+    "sonarcloud",
+    "codecov",
+    "snyk-bot",
+    "allcontributors"
+  ],
+  "domains": [
+    {
+      "id": "backend",
+      "label": "Backend",
+      "color": "#8b5cf6",
+      "repos": [
+        "example-api-repo",
+        "example-worker-repo"
+      ]
+    },
+    {
+      "id": "frontend",
+      "label": "Frontend",
+      "color": "#10b981",
+      "repos": [
+        "example-web-repo"
+      ]
+    },
+    {
+      "id": "infra",
+      "label": "Infra & DevOps",
+      "color": "#06b6d4",
+      "repos": [
+        "example-infra-repo"
+      ]
+    }
+  ]
+}
