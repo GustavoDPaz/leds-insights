@@ -1727,3 +1727,8 @@ html, body {
   width: 18px;
   height: 18px;
 }
+
+.cta-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

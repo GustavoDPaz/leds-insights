@@ -129,7 +129,8 @@
     cfgCollectCmd: document.getElementById("cfg-collect-cmd"),
     btnCopyCollectCmd: document.getElementById("btn-copy-collect-cmd"),
     cfgSaveFeedback: document.getElementById("cfg-save-feedback"),
-    btnSaveConfig: document.getElementById("btn-save-config")
+    btnSaveConfig: document.getElementById("btn-save-config"),
+    btnSaveAndCollect: document.getElementById("btn-save-and-collect")
   };
 
   const esc = (str) =>
@@ -1646,9 +1647,11 @@
       const payload = await res.json();
       ghSession.deviceFlowSupported = Boolean(payload?.deviceFlowSupported);
       ghSession.hasDefaultClientId = Boolean(payload?.hasDefaultClientId);
+      ghSession.defaultIsOAuthApp = Boolean(payload?.defaultIsOAuthApp);
     } catch {
       ghSession.deviceFlowSupported = false;
       ghSession.hasDefaultClientId = false;
+      ghSession.defaultIsOAuthApp = false;
     }
   }
 
@@ -1723,10 +1726,15 @@
 
     stopDeviceFlowPolling();
     try {
+      const bodyPayload = {};
+      if (clientId) bodyPayload.client_id = clientId;
+      if ((clientId && /^Ov/i.test(clientId)) || (!clientId && ghSession.defaultIsOAuthApp)) {
+        bodyPayload.scope = "read:org repo read:user";
+      }
       const res = await fetch("/api/github/device/code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(clientId ? { client_id: clientId } : {})
+        body: JSON.stringify(bodyPayload)
       });
       const data = await res.json();
       if (!res.ok || !data.device_code || !data.user_code) {
@@ -1803,7 +1811,11 @@
           ${avatar}
           <div class="cfg-gh-user-meta">
             <strong>${esc(ghSession.user.name || ghSession.user.login)} (@${esc(ghSession.user.login)})</strong>
-            <span>Conectado · ${ghSession.orgs.length} organizações acessíveis</span>
+            <span>${
+              ghSession.orgs.length
+                ? `Conectado · ${ghSession.orgs.length} organizações acessíveis`
+                : "Conectado · 0 orgs retornadas (instale o GitHub App na org ou cole o link abaixo)"
+            }</span>
           </div>
         </div>
         <div class="cfg-item-actions">
@@ -1944,13 +1956,37 @@
   function openHandleDb() {
     return new Promise((resolve, reject) => {
       if (!("indexedDB" in window)) return reject(new Error("IndexedDB unavailable"));
-      const req = indexedDB.open("leds_insights_db", 1);
+      const req = indexedDB.open("leds_insights_db", 2);
       req.onupgradeneeded = () => {
-        req.result.createObjectStore("handles");
+        const db = req.result;
+        if (!db.objectStoreNames.contains("handles")) db.createObjectStore("handles");
+        if (!db.objectStoreNames.contains("snapshots")) db.createObjectStore("snapshots");
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
+  }
+
+  async function saveSnapshotToIdb(snapshot) {
+    try {
+      const db = await openHandleDb();
+      const tx = db.transaction("snapshots", "readwrite");
+      tx.objectStore("snapshots").put(snapshot, "latest");
+    } catch {}
+  }
+
+  async function loadSnapshotFromIdb() {
+    try {
+      const db = await openHandleDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction("snapshots", "readonly");
+        const req = tx.objectStore("snapshots").get("latest");
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch {
+      return null;
+    }
   }
 
   async function saveStoredFileHandle(handle) {
@@ -2178,7 +2214,18 @@
     try {
       const res = await fetch("./repos.config.example.json", { cache: "no-store" });
       if (res.ok) {
-        configDraft = normalizeConfigObject(await res.json());
+        const ex = await res.json();
+        if (ex.org === "your-github-org") {
+          ex.org = "";
+          ex.orgs = [];
+          ex.devs = [];
+          if (Array.isArray(ex.domains)) {
+            ex.domains.forEach((d) => {
+              d.repos = [];
+            });
+          }
+        }
+        configDraft = normalizeConfigObject(ex);
         activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
         return;
       }
@@ -2598,6 +2645,545 @@
     URL.revokeObjectURL(url);
   }
 
+  const GQL_REPO_INITIAL = `
+    query($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) {
+        name
+        description
+        url
+        isArchived
+        isPrivate
+        pushedAt
+        primaryLanguage { name color }
+        languages(first: 6, orderBy: {field: SIZE, direction: DESC}) {
+          edges {
+            size
+            node { name color }
+          }
+        }
+        defaultBranchRef {
+          name
+          target {
+            ... on Commit {
+              history(first: 50) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  oid
+                  authoredDate
+                  messageHeadline
+                  additions
+                  deletions
+                  author {
+                    name
+                    email
+                    user { login avatarUrl }
+                  }
+                }
+              }
+            }
+          }
+        }
+        pullRequests(first: 80, orderBy: {field: CREATED_AT, direction: DESC}) {
+          totalCount
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            number
+            title
+            state
+            createdAt
+            mergedAt
+            closedAt
+            additions
+            deletions
+            changedFiles
+            comments { totalCount }
+            author { login avatarUrl __typename }
+            mergedBy { login }
+            reviews(first: 50) {
+              nodes {
+                state
+                submittedAt
+                author { login avatarUrl __typename }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const GQL_COMMITS_PAGE = `
+    query($owner: String!, $name: String!, $cursor: String!) {
+      repository(owner: $owner, name: $name) {
+        defaultBranchRef {
+          target {
+            ... on Commit {
+              history(first: 50, after: $cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  oid
+                  authoredDate
+                  messageHeadline
+                  additions
+                  deletions
+                  author {
+                    name
+                    email
+                    user { login avatarUrl }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const GQL_COMMITS_PAGE_NOLOC = `
+    query($owner: String!, $name: String!, $cursor: String!) {
+      repository(owner: $owner, name: $name) {
+        defaultBranchRef {
+          target {
+            ... on Commit {
+              history(first: 100, after: $cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  oid
+                  authoredDate
+                  messageHeadline
+                  author {
+                    name
+                    email
+                    user { login avatarUrl }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const GQL_PRS_PAGE = `
+    query($owner: String!, $name: String!, $cursor: String!) {
+      repository(owner: $owner, name: $name) {
+        pullRequests(first: 100, after: $cursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            number
+            title
+            state
+            createdAt
+            mergedAt
+            closedAt
+            additions
+            deletions
+            changedFiles
+            comments { totalCount }
+            author { login avatarUrl __typename }
+            mergedBy { login }
+            reviews(first: 50) {
+              nodes {
+                state
+                submittedAt
+                author { login avatarUrl __typename }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const GQL_USER_PROFILE = `
+    query($login: String!) {
+      user(login: $login) { login name avatarUrl }
+    }
+  `;
+
+  async function runGitHubGraphql(query, variables, token) {
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json"
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetch("https://api.github.com/graphql", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query, variables })
+    });
+    const payload = await res.json();
+    if (!res.ok || (payload.errors && !payload.data)) {
+      const msg = payload?.message || payload?.errors?.[0]?.message || `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return payload;
+  }
+
+  async function collectSingleRepoInBrowser(owner, repoName, domainId, defaultOrg, token) {
+    const canonicalName = owner.toLowerCase() === defaultOrg.toLowerCase() ? repoName : `${owner}/${repoName}`;
+    const payload = await runGitHubGraphql(GQL_REPO_INITIAL, { owner, name: repoName }, token);
+    const repo = payload?.data?.repository;
+    if (!repo) {
+      return { missing: true, name: canonicalName, domainId };
+    }
+
+    const commits = [];
+    const defaultBranch = repo.defaultBranchRef;
+    const branchName = defaultBranch?.name || null;
+    const history = defaultBranch?.target?.history;
+    if (history) {
+      commits.push(...(history.nodes || []));
+      let pageInfo = history.pageInfo || {};
+      let useNoloc = false;
+      while (pageInfo.hasNextPage && pageInfo.endCursor) {
+        let page;
+        try {
+          page = await runGitHubGraphql(
+            useNoloc ? GQL_COMMITS_PAGE_NOLOC : GQL_COMMITS_PAGE,
+            { owner, name: repoName, cursor: pageInfo.endCursor },
+            token
+          );
+        } catch (err) {
+          if (!useNoloc) {
+            useNoloc = true;
+            page = await runGitHubGraphql(
+              GQL_COMMITS_PAGE_NOLOC,
+              { owner, name: repoName, cursor: pageInfo.endCursor },
+              token
+            );
+          } else {
+            throw err;
+          }
+        }
+        const ph = page?.data?.repository?.defaultBranchRef?.target?.history || {};
+        commits.push(...(ph.nodes || []));
+        pageInfo = ph.pageInfo || {};
+      }
+    }
+
+    const prs = [];
+    const prConn = repo.pullRequests || {};
+    prs.push(...(prConn.nodes || []));
+    let prPageInfo = prConn.pageInfo || {};
+    while (prPageInfo.hasNextPage && prPageInfo.endCursor) {
+      const page = await runGitHubGraphql(
+        GQL_PRS_PAGE,
+        { owner, name: repoName, cursor: prPageInfo.endCursor },
+        token
+      );
+      const pPrs = page?.data?.repository?.pullRequests || {};
+      prs.push(...(pPrs.nodes || []));
+      prPageInfo = pPrs.pageInfo || {};
+    }
+
+    const canonicalOut =
+      owner.toLowerCase() === defaultOrg.toLowerCase() ? repo.name : `${owner}/${repo.name}`;
+
+    return {
+      missing: false,
+      name: canonicalOut,
+      owner,
+      repo: repo.name,
+      domainId,
+      description: repo.description || "",
+      url: repo.url || "",
+      isArchived: Boolean(repo.isArchived),
+      isPrivate: Boolean(repo.isPrivate),
+      pushedAt: repo.pushedAt,
+      defaultBranch: branchName,
+      primaryLanguage: repo.primaryLanguage || null,
+      languages: (repo.languages?.edges || []).map((edge) => ({
+        name: edge.node.name,
+        color: edge.node.color || "#64748b",
+        size: edge.size
+      })),
+      rawCommits: commits,
+      rawPrs: prs
+    };
+  }
+
+  async function collectStatsInBrowser(cfg, token, onProgress) {
+    let defaultOrg = String(cfg.org || "").trim();
+    const devsCfg = cfg.devs || [];
+    const botPatterns = (cfg.botPatterns || DEFAULT_BOT_PATTERNS).map((p) => p.toLowerCase());
+
+    const targets = [];
+    const seen = new Set();
+    (cfg.domains || []).forEach((dom) => {
+      (dom.repos || []).forEach((r) => {
+        if (r.enabled === false) return;
+        const { owner, name } = parseRepoParts(r.name, defaultOrg);
+        if (!owner || !name) return;
+        const key = `${owner.toLowerCase()}/${name.toLowerCase()}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        targets.push({ owner, name, domainId: dom.id });
+      });
+    });
+
+    if (!defaultOrg && targets.length) {
+      defaultOrg = targets[0].owner;
+    }
+
+    const results = [];
+    const warnings = [];
+    let completed = 0;
+
+    // Fetch up to 4 repos concurrently
+    const queue = [...targets];
+    const workerCount = Math.min(4, Math.max(1, queue.length));
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (queue.length) {
+          const item = queue.shift();
+          const label =
+            item.owner.toLowerCase() === defaultOrg.toLowerCase()
+              ? item.name
+              : `${item.owner}/${item.name}`;
+          try {
+            const res = await collectSingleRepoInBrowser(
+              item.owner,
+              item.name,
+              item.domainId,
+              defaultOrg,
+              token
+            );
+            if (res.missing) {
+              warnings.push(`Repo não encontrado / sem acesso: ${label}`);
+            } else {
+              results.push(res);
+            }
+          } catch (err) {
+            warnings.push(`Falha em ${label}: ${err.message}`);
+          } finally {
+            completed++;
+            onProgress?.(completed, targets.length, label);
+          }
+        }
+      })
+    );
+
+    const users = {};
+    const loginLowerMap = {};
+    const emailToLogin = {};
+    const nameToLogin = {};
+
+    devsCfg.forEach((dev) => {
+      const login = dev.login;
+      users[login] = {
+        login,
+        name: dev.displayName || login,
+        avatarUrl: null,
+        isBot: false,
+        isTeam: true
+      };
+      loginLowerMap[login.toLowerCase()] = login;
+      (dev.emails || []).forEach((e) => {
+        emailToLogin[e.toLowerCase()] = login;
+      });
+      (dev.names || []).forEach((n) => {
+        nameToLogin[n.toLowerCase()] = login;
+      });
+    });
+
+    const isBotIdentity = (login, name, typename) => {
+      if (typename === "Bot") return true;
+      const combined = `${login || ""} ${name || ""}`.toLowerCase();
+      return botPatterns.some((pat) => combined.includes(pat));
+    };
+
+    const resolveUser = (login, name, email, avatarUrl, typename = null) => {
+      const normEmail = (email || "").trim().toLowerCase();
+      const normName = (name || "").trim().toLowerCase();
+      const normLogin = (login || "").trim();
+
+      const matched =
+        loginLowerMap[normLogin.toLowerCase()] ||
+        emailToLogin[normEmail] ||
+        nameToLogin[normName];
+
+      if (matched) {
+        if (avatarUrl && !users[matched].avatarUrl) {
+          users[matched].avatarUrl = avatarUrl;
+        }
+        return matched;
+      }
+
+      const bot = isBotIdentity(normLogin, name, typename);
+      const key = normLogin
+        ? normLogin
+        : normEmail
+        ? `email:${normEmail}`
+        : normName
+        ? `name:${normName}`
+        : "unknown";
+
+      if (!users[key]) {
+        users[key] = {
+          login: normLogin || key,
+          name: name || normLogin || key,
+          avatarUrl: avatarUrl || null,
+          isBot: bot,
+          isTeam: false
+        };
+      } else {
+        if (avatarUrl && !users[key].avatarUrl) users[key].avatarUrl = avatarUrl;
+        if (name && users[key].name === users[key].login) users[key].name = name;
+      }
+      return key;
+    };
+
+    const reposOut = [];
+    const commitsOut = [];
+    const prsOut = [];
+
+    results
+      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+      .forEach((res) => {
+        const repoName = res.name;
+        const rawCommits = res.rawCommits || [];
+        const rawPrs = res.rawPrs || [];
+        delete res.rawCommits;
+        delete res.rawPrs;
+
+        rawCommits.forEach((c) => {
+          const author = c.author || {};
+          const user = author.user || {};
+          const aKey = resolveUser(user.login, author.name, author.email, user.avatarUrl);
+          commitsOut.push({
+            r: repoName,
+            sha: (c.oid || "").slice(0, 7),
+            dt: c.authoredDate,
+            a: aKey,
+            add: c.additions || 0,
+            del: c.deletions || 0,
+            msg: (c.messageHeadline || "").slice(0, 120)
+          });
+        });
+
+        rawPrs.forEach((pr) => {
+          const pa = pr.author || {};
+          const aKey = resolveUser(pa.login, pa.login, null, pa.avatarUrl, pa.__typename);
+          const reviewsOut = (pr.reviews?.nodes || []).map((rev) => {
+            const ra = rev.author || {};
+            const rKey = resolveUser(ra.login, ra.login, null, ra.avatarUrl, ra.__typename);
+            return { a: rKey, st: rev.state, dt: rev.submittedAt };
+          });
+          prsOut.push({
+            r: repoName,
+            n: pr.number,
+            title: (pr.title || "").slice(0, 140),
+            st: pr.state,
+            cAt: pr.createdAt,
+            mAt: pr.mergedAt,
+            xAt: pr.closedAt,
+            a: aKey,
+            mb: pr.mergedBy?.login || null,
+            add: pr.additions || 0,
+            del: pr.deletions || 0,
+            files: pr.changedFiles || 0,
+            comments: pr.comments?.totalCount || 0,
+            reviews: reviewsOut
+          });
+        });
+
+        res.commitCount = rawCommits.length;
+        res.prCount = rawPrs.length;
+        reposOut.push(res);
+      });
+
+    // Populate missing avatars for configured team devs with 0 commits
+    const missingDevs = devsCfg.filter((d) => !users[d.login]?.avatarUrl);
+    await Promise.all(
+      missingDevs.map(async (d) => {
+        try {
+          const pRes = await runGitHubGraphql(GQL_USER_PROFILE, { login: d.login }, token);
+          const profile = pRes?.data?.user;
+          if (profile) {
+            if (profile.avatarUrl) users[d.login].avatarUrl = profile.avatarUrl;
+            if (profile.name && users[d.login].name === d.login) users[d.login].name = profile.name;
+          }
+        } catch {}
+      })
+    );
+
+    const orgCatalogOut = {};
+    for (const orgName of cfg.orgs || []) {
+      const cached = orgCatalogCache.get(orgName.toLowerCase());
+      if (cached && cached.source !== "error") {
+        orgCatalogOut[orgName] = { repos: cached.repos, members: cached.members };
+      }
+    }
+
+    return {
+      generatedAt: new Date().toISOString(),
+      org: defaultOrg,
+      orgs: cfg.orgs || [],
+      teamLogins: devsCfg.map((d) => d.login),
+      domains: (cfg.domains || []).map((d) => ({ id: d.id, label: d.label, color: d.color })),
+      orgCatalog: orgCatalogOut,
+      users,
+      repos: reposOut,
+      commits: commitsOut,
+      prs: prsOut,
+      warnings
+    };
+  }
+
+  async function saveAndCollectNow() {
+    if (!configDraft) return;
+    persistConfigDraftLocal();
+
+    const token = getActiveGitHubToken();
+    if (!token) {
+      els.cfgSaveFeedback.textContent = "Conecte sua conta GitHub (botão acima) para coletar direto no navegador.";
+      return;
+    }
+
+    const enabledCount = (configDraft.domains || []).reduce(
+      (sum, dom) => sum + (dom.repos || []).filter((r) => r.enabled !== false).length,
+      0
+    );
+    if (!enabledCount) {
+      els.cfgSaveFeedback.textContent = "Conecte ao menos 1 projeto na seção 3 antes de coletar.";
+      return;
+    }
+
+    if (configFileHandle) {
+      try {
+        let perm = await configFileHandle.queryPermission({ mode: "readwrite" });
+        if (perm === "granted") {
+          const writable = await configFileHandle.createWritable();
+          await writable.write(`${JSON.stringify(configDraft, null, 2)}\n`);
+          await writable.close();
+        }
+      } catch {}
+    }
+
+    els.btnSaveAndCollect.disabled = true;
+    els.btnSaveAndCollect.textContent = "Coletando...";
+    els.cfgSaveFeedback.textContent = `Iniciando coleta de ${enabledCount} projetos...`;
+
+    try {
+      const snapshot = await collectStatsInBrowser(configDraft, token, (done, total, label) => {
+        els.cfgSaveFeedback.textContent = `Coletando (${done}/${total}): ${label}...`;
+      });
+      await saveSnapshotToIdb(snapshot);
+      applyStatsData(snapshot, "navegador");
+      closeConfigModal();
+    } catch (err) {
+      els.cfgSaveFeedback.textContent = `Erro na coleta: ${err.message}`;
+    } finally {
+      els.btnSaveAndCollect.disabled = false;
+      els.btnSaveAndCollect.textContent = "Salvar e coletar agora";
+    }
+  }
+
   async function saveConfigToDiskOrDownload() {
     if (!configDraft) return;
     persistConfigDraftLocal();
@@ -2760,6 +3346,7 @@
     });
 
     els.btnSaveConfig?.addEventListener("click", saveConfigToDiskOrDownload);
+    els.btnSaveAndCollect?.addEventListener("click", saveAndCollectNow);
   }
 
   function bindEvents() {
@@ -2882,53 +3469,82 @@
     bindConfigEvents();
   }
 
+  function applyStatsData(data, sourceLabel = "") {
+    const isFirstLoad = !state.data;
+    state.data = data;
+    seedCatalogFromStats(data);
+    privacyMaps = buildPrivacyMaps(data);
+    els.errorBanner.classList.add("hidden");
+
+    const teamLogins = getTeamLogins(data);
+    if (isFirstLoad) {
+      state.teamOnly = teamLogins.length > 0;
+    } else if (teamLogins.length === 0) {
+      state.teamOnly = false;
+    }
+
+    resolveFocusUser();
+
+    const genDate = new Date(data.generatedAt).toLocaleString("pt-BR");
+    const suffix = sourceLabel ? ` (${sourceLabel})` : "";
+    els.snapshotMeta.textContent = `${data.org || "Workspace"} — atualizado em ${genDate}${suffix}`;
+
+    populateFilterControls();
+    renderAll();
+  }
+
   async function loadStatsSnapshot({ silent = false } = {}) {
+    let fileData = null;
     try {
       const res = await fetch("./data/stats.json", { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      if (res.ok) {
+        fileData = await res.json();
+      }
+    } catch {}
 
-      if (silent && state.data?.generatedAt && data.generatedAt === state.data.generatedAt) {
+    const idbData = await loadSnapshotFromIdb();
+
+    let chosen = null;
+    let sourceLabel = "";
+    if (fileData && idbData) {
+      const fileTs = new Date(fileData.generatedAt || 0).getTime();
+      const idbTs = new Date(idbData.generatedAt || 0).getTime();
+      if (idbTs > fileTs) {
+        chosen = idbData;
+        sourceLabel = "navegador";
+      } else {
+        chosen = fileData;
+      }
+    } else if (fileData) {
+      chosen = fileData;
+    } else if (idbData) {
+      chosen = idbData;
+      sourceLabel = "navegador";
+    }
+
+    if (chosen) {
+      if (silent && state.data?.generatedAt && chosen.generatedAt === state.data.generatedAt) {
         return;
       }
-
-      const isFirstLoad = !state.data;
-      state.data = data;
-      seedCatalogFromStats(data);
-      privacyMaps = buildPrivacyMaps(data);
-      els.errorBanner.classList.add("hidden");
-
-      const teamLogins = getTeamLogins(data);
-      if (isFirstLoad) {
-        state.teamOnly = teamLogins.length > 0;
-      } else if (teamLogins.length === 0) {
-        state.teamOnly = false;
-      }
-
-      resolveFocusUser();
-
-      const genDate = new Date(data.generatedAt).toLocaleString("pt-BR");
-      els.snapshotMeta.textContent = `${data.org || "Workspace"} — atualizado em ${genDate}`;
-
-      populateFilterControls();
-      renderAll();
-    } catch (err) {
-      if (silent && state.data) return;
-      els.snapshotMeta.textContent = "Aguardando primeira coleta (data/stats.json)";
-      els.errorBanner.classList.remove("hidden");
-      els.errorBanner.innerHTML = `
-        <strong>Nenhum snapshot encontrado em <code>data/stats.json</code> (${esc(err.message)}).</strong><br/>
-        Configure seus projetos e devs clicando abaixo para gerar/vincular o <code>repos.config.json</code> e depois rode <code>python collect.py</code> (ou agende com <code>schedule.ps1</code> / <code>schedule.sh</code>).
-        <div class="onboarding-actions">
-          <button type="button" class="cta-pill active" id="btn-onboarding-config">Configurar Projetos &amp; Devs</button>
-          <button type="button" class="cta-pill" id="btn-onboarding-retry">Tentar carregar novamente</button>
-        </div>
-      `;
-      document.getElementById("btn-onboarding-config")?.addEventListener("click", openConfigModal);
-      document.getElementById("btn-onboarding-retry")?.addEventListener("click", () => {
-        loadStatsSnapshot({ silent: false });
-      });
+      applyStatsData(chosen, sourceLabel);
+      return;
     }
+
+    if (silent && state.data) return;
+    els.snapshotMeta.textContent = "Aguardando primeira coleta";
+    els.errorBanner.classList.remove("hidden");
+    els.errorBanner.innerHTML = `
+      <strong>Nenhum snapshot carregado ainda.</strong><br/>
+      Conecte sua conta GitHub, selecione a organização, os projetos e os devs e clique em <strong>Salvar e coletar agora</strong> (ou rode <code>python collect.py</code> localmente).
+      <div class="onboarding-actions">
+        <button type="button" class="cta-pill active" id="btn-onboarding-config">Conectar GitHub &amp; Configurar</button>
+        <button type="button" class="cta-pill" id="btn-onboarding-retry">Tentar carregar novamente</button>
+      </div>
+    `;
+    document.getElementById("btn-onboarding-config")?.addEventListener("click", openConfigModal);
+    document.getElementById("btn-onboarding-retry")?.addEventListener("click", () => {
+      loadStatsSnapshot({ silent: false });
+    });
   }
 
   async function init() {

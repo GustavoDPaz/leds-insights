@@ -36,7 +36,8 @@ export default {
       const configuredClientId = String(env.GITHUB_CLIENT_ID || "").trim();
       return jsonResponse({
         deviceFlowSupported: true,
-        hasDefaultClientId: Boolean(configuredClientId)
+        hasDefaultClientId: Boolean(configuredClientId),
+        defaultIsOAuthApp: /^Ov/i.test(configuredClientId)
       });
     }
 
@@ -53,6 +54,8 @@ export default {
       const payload = { client_id: clientId };
       if (body.scope) {
         payload.scope = String(body.scope);
+      } else if (/^Ov/i.test(clientId)) {
+        payload.scope = "read:org repo read:user";
       }
 
       const ghRes = await fetch("https://github.com/login/device/code", {
