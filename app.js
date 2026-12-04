@@ -1896,6 +1896,8 @@
 
   function normalizeConfigObject(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
+    const isTemplatePlaceholder = String(src.org || "").trim() === "your-github-org";
+    const placeholderRepos = new Set(["example-api-repo", "example-worker-repo", "example-web-repo", "example-infra-repo"]);
     const domains = Array.isArray(src.domains)
       ? src.domains.map((dom) => ({
           id: String(dom.id || slugifyId(dom.label)).trim(),
@@ -1910,7 +1912,7 @@
                   }
                   return null;
                 })
-                .filter((r) => r && r.name)
+                .filter((r) => r && r.name && !(isTemplatePlaceholder && placeholderRepos.has(r.name)))
             : []
         }))
       : [];
@@ -1924,6 +1926,7 @@
     rawDevs.forEach((d) => {
       const login = typeof d === "string" ? d.trim() : String(d?.login || "").trim();
       if (!login || seenDevs.has(login.toLowerCase())) return;
+      if (isTemplatePlaceholder && login === "dev-github-login") return;
       seenDevs.add(login.toLowerCase());
       devs.push({
         login,
@@ -1933,12 +1936,12 @@
       });
     });
 
-    const org = String(src.org || "").trim();
+    const org = isTemplatePlaceholder ? "" : String(src.org || "").trim();
     const orgsSet = new Set();
     const orgs = [];
     [org, ...(Array.isArray(src.orgs) ? src.orgs : [])].forEach((o) => {
       const clean = extractOrgSlug(o);
-      if (clean && !orgsSet.has(clean.toLowerCase())) {
+      if (clean && clean !== "your-github-org" && !orgsSet.has(clean.toLowerCase())) {
         orgsSet.add(clean.toLowerCase());
         orgs.push(clean);
       }
