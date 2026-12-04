@@ -6,7 +6,8 @@
     focusUser: "leds_insights_focus_user",
     configDraft: "leds_insights_config_draft",
     ghToken: "leds_insights_gh_token",
-    ghClientId: "leds_insights_gh_client_id"
+    ghClientId: "leds_insights_gh_client_id",
+    autoCollect: "leds_insights_auto_collect"
   };
 
   const DEFAULT_BOT_PATTERNS = [
@@ -34,7 +35,9 @@
     heatmapMode: "org",
     velocityMode: "commits",
     searchQuery: "",
-    accentColor: "#3B82F6"
+    accentColor: "#3B82F6",
+    autoCollect: false,
+    collecting: false
   };
 
   const els = {
@@ -56,6 +59,9 @@
     botsLabel: document.getElementById("bots-label"),
     togglePrivacy: document.getElementById("toggle-privacy"),
     btnReloadData: document.getElementById("btn-reload-data"),
+    reloadDataLabel: document.getElementById("reload-data-label"),
+    toggleAutoCollect: document.getElementById("toggle-auto-collect"),
+    autoCollectLabel: document.getElementById("auto-collect-label"),
     btnGithubAuth: document.getElementById("btn-github-auth"),
     githubAuthLabel: document.getElementById("github-auth-label"),
     btnOpenConfig: document.getElementById("btn-open-config"),
@@ -1948,7 +1954,7 @@
                   }
                   return null;
                 })
-                .filter((r) => r && r.name && !(isTemplatePlaceholder && placeholderRepos.has(r.name)))
+                .filter((r) => r && r.name && !placeholderRepos.has(r.name))
             : []
         }))
       : [];
@@ -3206,13 +3212,30 @@
     };
   }
 
-  async function saveAndCollectNow() {
+  function syncAutoCollectUi() {
+    if (!els.toggleAutoCollect || !els.autoCollectLabel) return;
+    els.toggleAutoCollect.classList.toggle("active", state.autoCollect);
+    els.autoCollectLabel.textContent = state.autoCollect ? "Auto 1h: on" : "Auto 1h: off";
+  }
+
+  async function runBrowserCollectionNow({ fromModal = false, silentNoConfig = false } = {}) {
+    if (state.collecting) return;
+    if (!configDraft) {
+      await loadEditableConfig();
+    }
     if (!configDraft) return;
     persistConfigDraftLocal();
 
     const token = getActiveGitHubToken();
     if (!token) {
-      els.cfgSaveFeedback.textContent = "Conecte sua conta GitHub (botão acima) para coletar direto no navegador.";
+      if (fromModal && els.cfgSaveFeedback) {
+        els.cfgSaveFeedback.textContent = "Conecte sua conta GitHub (botão acima) para coletar direto no navegador.";
+      } else if (!silentNoConfig) {
+        await openConfigModal();
+        if (els.cfgSaveFeedback) {
+          els.cfgSaveFeedback.textContent = "Conecte sua conta GitHub para coletar dados pelo site.";
+        }
+      }
       return;
     }
 
@@ -3221,7 +3244,14 @@
       0
     );
     if (!enabledCount) {
-      els.cfgSaveFeedback.textContent = "Conecte ao menos 1 projeto na seção 3 antes de coletar.";
+      if (fromModal && els.cfgSaveFeedback) {
+        els.cfgSaveFeedback.textContent = "Conecte ao menos 1 projeto na seção 3 antes de coletar.";
+      } else if (!silentNoConfig) {
+        await openConfigModal();
+        if (els.cfgSaveFeedback) {
+          els.cfgSaveFeedback.textContent = "Selecione ao menos 1 projeto antes de coletar.";
+        }
+      }
       return;
     }
 
@@ -3236,23 +3266,50 @@
       } catch {}
     }
 
-    els.btnSaveAndCollect.disabled = true;
-    els.btnSaveAndCollect.textContent = "Coletando...";
-    els.cfgSaveFeedback.textContent = `Iniciando coleta de ${enabledCount} projetos...`;
+    state.collecting = true;
+    if (els.btnSaveAndCollect) {
+      els.btnSaveAndCollect.disabled = true;
+      els.btnSaveAndCollect.textContent = "Coletando...";
+    }
+    if (els.btnReloadData) els.btnReloadData.disabled = true;
+    if (els.reloadDataLabel) els.reloadDataLabel.textContent = `0/${enabledCount}...`;
+    if (fromModal && els.cfgSaveFeedback) {
+      els.cfgSaveFeedback.textContent = `Iniciando coleta de ${enabledCount} projetos...`;
+    } else if (els.snapshotMeta) {
+      els.snapshotMeta.textContent = `Coletando ${enabledCount} projetos no navegador...`;
+    }
 
     try {
       const snapshot = await collectStatsInBrowser(configDraft, token, (done, total, label) => {
-        els.cfgSaveFeedback.textContent = `Coletando (${done}/${total}): ${label}...`;
+        if (els.reloadDataLabel) els.reloadDataLabel.textContent = `${done}/${total}`;
+        if (fromModal && els.cfgSaveFeedback) {
+          els.cfgSaveFeedback.textContent = `Coletando (${done}/${total}): ${label}...`;
+        } else if (els.snapshotMeta) {
+          els.snapshotMeta.textContent = `Coletando (${done}/${total}): ${label}...`;
+        }
       });
       await saveSnapshotToIdb(snapshot);
       applyStatsData(snapshot, "navegador");
-      closeConfigModal();
+      if (fromModal) closeConfigModal();
     } catch (err) {
-      els.cfgSaveFeedback.textContent = `Erro na coleta: ${err.message}`;
+      if (fromModal && els.cfgSaveFeedback) {
+        els.cfgSaveFeedback.textContent = `Erro na coleta: ${err.message}`;
+      } else if (els.snapshotMeta) {
+        els.snapshotMeta.textContent = `Erro na coleta: ${err.message}`;
+      }
     } finally {
-      els.btnSaveAndCollect.disabled = false;
-      els.btnSaveAndCollect.textContent = "Salvar e coletar agora";
+      state.collecting = false;
+      if (els.btnSaveAndCollect) {
+        els.btnSaveAndCollect.disabled = false;
+        els.btnSaveAndCollect.textContent = "Salvar e coletar agora";
+      }
+      if (els.btnReloadData) els.btnReloadData.disabled = false;
+      if (els.reloadDataLabel) els.reloadDataLabel.textContent = "Coletar agora";
     }
+  }
+
+  async function saveAndCollectNow() {
+    await runBrowserCollectionNow({ fromModal: true });
   }
 
   async function saveConfigToDiskOrDownload() {
@@ -3505,8 +3562,27 @@
       renderAll();
     });
 
-    els.btnReloadData?.addEventListener("click", () => {
-      loadStatsSnapshot({ silent: false });
+    els.btnReloadData?.addEventListener("click", async () => {
+      const token = getActiveGitHubToken();
+      if (token) {
+        await runBrowserCollectionNow({ fromModal: false });
+      } else {
+        await loadStatsSnapshot({ silent: false });
+        if (!state.data) {
+          await openConfigModal();
+        }
+      }
+    });
+
+    els.toggleAutoCollect?.addEventListener("click", () => {
+      state.autoCollect = !state.autoCollect;
+      try {
+        localStorage.setItem(STORAGE_KEYS.autoCollect, state.autoCollect ? "1" : "0");
+      } catch {}
+      syncAutoCollectUi();
+      if (state.autoCollect && getActiveGitHubToken() && !state.data) {
+        runBrowserCollectionNow({ fromModal: false, silentNoConfig: true });
+      }
     });
 
     els.heatmapMode.querySelectorAll("button").forEach((btn) => {
@@ -3622,11 +3698,15 @@
     let savedAccent = "#3B82F6";
     let savedToken = "";
     let savedClientId = "";
+    let savedAutoCollect = false;
     try {
       savedAccent = localStorage.getItem(STORAGE_KEYS.accent) || "#3B82F6";
       savedToken = localStorage.getItem(STORAGE_KEYS.ghToken) || "";
       savedClientId = localStorage.getItem(STORAGE_KEYS.ghClientId) || "";
+      savedAutoCollect = localStorage.getItem(STORAGE_KEYS.autoCollect) === "1";
     } catch {}
+    state.autoCollect = savedAutoCollect;
+    syncAutoCollectUi();
     applyAccentColor(savedAccent, false);
     if (els.cfgGhClientId && savedClientId) {
       els.cfgGhClientId.value = savedClientId;
@@ -3647,10 +3727,20 @@
     }
     await loadStatsSnapshot({ silent: false });
 
-    // Poll every 60s for new snapshots written by the scheduled collect.py worker
+    // Poll every 60s for updated snapshots and trigger hourly browser collection during work hours when enabled
     setInterval(() => {
-      if (document.visibilityState === "visible") {
-        loadStatsSnapshot({ silent: true });
+      if (document.visibilityState !== "visible") return;
+      loadStatsSnapshot({ silent: true });
+
+      if (state.autoCollect && !state.collecting && getActiveGitHubToken()) {
+        const now = new Date();
+        const day = now.getDay();
+        const hour = now.getHours();
+        const isWorkHours = day >= 1 && day <= 5 && hour >= 8 && hour <= 19;
+        const lastGen = state.data?.generatedAt ? new Date(state.data.generatedAt).getTime() : 0;
+        if (isWorkHours && Date.now() - lastGen >= 3_600_000) {
+          runBrowserCollectionNow({ fromModal: false, silentNoConfig: true });
+        }
       }
     }, 60_000);
   }

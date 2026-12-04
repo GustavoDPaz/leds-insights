@@ -93,11 +93,16 @@
           </svg>
         </button>
 
-        <button type="button" id="btn-reload-data" class="icon-btn" title="Recarregar snapshot (data/stats.json)" aria-label="Recarregar snapshot">
+        <button type="button" id="btn-reload-data" class="icon-btn" title="Coletar dados do GitHub no navegador (ou recarregar data/stats.json) e atualizar a aba" aria-label="Coletar dados agora">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
             <path d="M21 3v6h-6" />
           </svg>
+          <span class="icon-btn-label" id="reload-data-label">Coletar agora</span>
+        </button>
+
+        <button type="button" id="toggle-auto-collect" class="icon-btn" title="Auto-coletar no navegador a cada 1h em dias úteis (Seg-Sex, 08h-19h) enquanto a aba estiver aberta" aria-label="Auto-coleta a cada 1 hora">
+          <span class="icon-btn-label" id="auto-collect-label">Auto 1h: off</span>
         </button>
 
         <button type="button" id="btn-github-auth" class="icon-btn" title="Conectar sua conta GitHub para listar orgs, projetos e devs">
