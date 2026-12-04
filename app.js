@@ -1671,12 +1671,45 @@
       if (!userRes.ok) throw new Error(`HTTP ${userRes.status}`);
       const user = await userRes.json();
 
-      const orgsRes = await fetch("https://api.github.com/user/orgs?per_page=100", { headers });
-      const orgs = orgsRes.ok ? await orgsRes.json() : [];
+      const [orgsRes, instRes] = await Promise.allSettled([
+        fetch("https://api.github.com/user/orgs?per_page=100", { headers }),
+        fetch("https://api.github.com/user/installations?per_page=100", { headers })
+      ]);
+
+      const orgMap = new Map();
+      if (orgsRes.status === "fulfilled" && orgsRes.value.ok) {
+        const list = await orgsRes.value.json();
+        if (Array.isArray(list)) {
+          list.forEach((o) => {
+            if (o?.login) {
+              orgMap.set(o.login.toLowerCase(), {
+                login: o.login,
+                avatar_url: o.avatar_url || null,
+                installationId: null
+              });
+            }
+          });
+        }
+      }
+      if (instRes.status === "fulfilled" && instRes.value.ok) {
+        const instPayload = await instRes.value.json();
+        const installations = Array.isArray(instPayload?.installations) ? instPayload.installations : [];
+        installations.forEach((inst) => {
+          const acc = inst?.account;
+          if (!acc?.login || acc.type !== "Organization") return;
+          const k = acc.login.toLowerCase();
+          const prev = orgMap.get(k);
+          orgMap.set(k, {
+            login: acc.login,
+            avatar_url: acc.avatar_url || prev?.avatar_url || null,
+            installationId: inst.id || prev?.installationId || null
+          });
+        });
+      }
 
       ghSession.token = token;
       ghSession.user = user;
-      ghSession.orgs = Array.isArray(orgs) ? orgs : [];
+      ghSession.orgs = Array.from(orgMap.values()).sort((a, b) => a.login.localeCompare(b.login));
       try {
         localStorage.setItem(STORAGE_KEYS.ghToken, token);
       } catch {}
@@ -1774,6 +1807,9 @@
                 await ensureOrgSelected(activeConfigOrg, { forceApi: true });
               } else {
                 renderConfigModal();
+              }
+              if (els.cfgSaveFeedback) {
+                els.cfgSaveFeedback.textContent = "GitHub conectado! Selecione projetos/devs e clique em 'Salvar e coletar agora'.";
               }
             }
             return;
@@ -2075,7 +2111,7 @@
     const headers = { Accept: "application/vnd.github+json" };
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const fetchPaged = async (baseUrl) => {
+    const fetchPaged = async (baseUrl, extractItems = (json) => json) => {
       const all = [];
       for (let page = 1; page <= 5; page++) {
         const res = await fetch(`${baseUrl}${baseUrl.includes("?") ? "&" : "?"}per_page=100&page=${page}`, { headers });
@@ -2084,7 +2120,7 @@
           err.status = res.status;
           throw err;
         }
-        const chunk = await res.json();
+        const chunk = extractItems(await res.json());
         if (!Array.isArray(chunk) || !chunk.length) break;
         all.push(...chunk);
         if (chunk.length < 100) break;
@@ -2093,15 +2129,47 @@
     };
 
     try {
-      const [rawRepos, rawMembers] = await Promise.all([
+      const orgMeta = ghSession.orgs.find((o) => o.login.toLowerCase() === key);
+      const [reposRes, membersRes] = await Promise.allSettled([
         fetchPaged(`https://api.github.com/orgs/${encodeURIComponent(cleanOrg)}/repos?type=all&sort=pushed`),
         fetchPaged(`https://api.github.com/orgs/${encodeURIComponent(cleanOrg)}/${token ? "members" : "public_members"}`)
       ]);
 
+      let rawRepos = reposRes.status === "fulfilled" ? reposRes.value : null;
+      if ((!rawRepos || !rawRepos.length) && token && orgMeta?.installationId) {
+        try {
+          const instRepos = await fetchPaged(
+            `https://api.github.com/user/installations/${encodeURIComponent(orgMeta.installationId)}/repositories`,
+            (p) => p?.repositories || []
+          );
+          rawRepos = instRepos.filter((r) => (r.owner?.login || "").toLowerCase() === key);
+        } catch {}
+      }
+
+      let rawMembers = membersRes.status === "fulfilled" ? membersRes.value : null;
+      let membersWarning = "";
+      if (!rawMembers && token) {
+        try {
+          rawMembers = await fetchPaged(
+            `https://api.github.com/orgs/${encodeURIComponent(cleanOrg)}/public_members`
+          );
+          membersWarning = " · apenas membros públicos (ative Organization Members: Read no App para listar todos)";
+        } catch {
+          rawMembers = [];
+        }
+      }
+
+      if (!rawRepos && (!rawMembers || !rawMembers.length)) {
+        const errStatus = reposRes.status === "rejected" ? reposRes.reason?.status : 0;
+        const errMsg = reposRes.status === "rejected" ? reposRes.reason?.message : "sem acesso";
+        throw Object.assign(new Error(errMsg || "Falha ao listar org"), { status: errStatus });
+      }
+
       const entry = {
         org: cleanOrg,
         source: token ? "github-api-auth" : "github-api-public",
-        repos: rawRepos.map((r) => ({
+        warning: membersWarning,
+        repos: (rawRepos || []).map((r) => ({
           name: r.name,
           fullName: r.full_name,
           description: (r.description || "").slice(0, 140),
@@ -2109,7 +2177,7 @@
           isArchived: Boolean(r.archived),
           primaryLanguage: r.language ? { name: r.language, color: "#71717A" } : null
         })),
-        members: rawMembers.map((m) => ({
+        members: (rawMembers || []).map((m) => ({
           login: m.login,
           name: m.login,
           avatarUrl: m.avatar_url || null
@@ -2272,7 +2340,7 @@
         els.cfgOrgStatus.textContent = activeCat.error;
       } else if (activeCat) {
         const srcTag = activeCat.source === "collect.py" ? "via collect.py" : "via GitHub API";
-        els.cfgOrgStatus.textContent = `${activeConfigOrg}: ${activeCat.repos.length} repos · ${activeCat.members.length} devs (${srcTag})`;
+        els.cfgOrgStatus.textContent = `${activeConfigOrg}: ${activeCat.repos.length} repos · ${activeCat.members.length} devs (${srcTag})${activeCat.warning || ""}`;
       } else {
         els.cfgOrgStatus.textContent = `Org ativa: ${activeConfigOrg} — clique em Carregar org`;
       }
