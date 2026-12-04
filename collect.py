@@ -195,6 +195,39 @@ query($login: String!) {
 }
 """
 
+ORG_REPOS_QUERY = """
+query($org: String!, $cursor: String) {
+  organization(login: $org) {
+    repositories(first: 100, after: $cursor, orderBy: {field: PUSHED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        name
+        nameWithOwner
+        description
+        isPrivate
+        isArchived
+        primaryLanguage { name color }
+      }
+    }
+  }
+}
+"""
+
+ORG_MEMBERS_QUERY = """
+query($org: String!, $cursor: String) {
+  organization(login: $org) {
+    membersWithRole(first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        login
+        name
+        avatarUrl
+      }
+    }
+  }
+}
+"""
+
 
 def run_graphql(query: str, variables: dict[str, Any], retries: int = 3, timeout: int = 25) -> dict[str, Any]:
     """Execute a GitHub GraphQL query using the authenticated `gh` CLI."""
@@ -231,6 +264,57 @@ def fetch_user_profile(login: str) -> dict[str, Any] | None:
         return (payload.get("data") or {}).get("user")
     except Exception:
         return None
+
+
+def fetch_org_catalog(org: str) -> dict[str, Any]:
+    """Fetch repositories and organization members for guided UI selection."""
+    repos: list[dict[str, Any]] = []
+    members: list[dict[str, Any]] = []
+
+    cursor: str | None = None
+    while True:
+        payload = run_graphql(ORG_REPOS_QUERY, {"org": org, "cursor": cursor}, retries=2, timeout=20)
+        conn = ((payload.get("data") or {}).get("organization") or {}).get("repositories")
+        if not conn:
+            break
+        for node in conn.get("nodes") or []:
+            repos.append(
+                {
+                    "name": node.get("name"),
+                    "fullName": node.get("nameWithOwner"),
+                    "description": (node.get("description") or "")[:140],
+                    "isPrivate": bool(node.get("isPrivate")),
+                    "isArchived": bool(node.get("isArchived")),
+                    "primaryLanguage": node.get("primaryLanguage"),
+                }
+            )
+        page_info = conn.get("pageInfo") or {}
+        if not page_info.get("hasNextPage") or not page_info.get("endCursor"):
+            break
+        cursor = page_info["endCursor"]
+
+    cursor = None
+    while True:
+        payload = run_graphql(ORG_MEMBERS_QUERY, {"org": org, "cursor": cursor}, retries=2, timeout=20)
+        conn = ((payload.get("data") or {}).get("organization") or {}).get("membersWithRole")
+        if not conn:
+            break
+        for node in conn.get("nodes") or []:
+            if not node.get("login"):
+                continue
+            members.append(
+                {
+                    "login": node["login"],
+                    "name": node.get("name") or node["login"],
+                    "avatarUrl": node.get("avatarUrl"),
+                }
+            )
+        page_info = conn.get("pageInfo") or {}
+        if not page_info.get("hasNextPage") or not page_info.get("endCursor"):
+            break
+        cursor = page_info["endCursor"]
+
+    return {"repos": repos, "members": members}
 
 
 def normalize_devs(config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -628,14 +712,36 @@ def main() -> int:
                     if profile.get("name") and users[login]["name"] == login:
                         users[login]["name"] = profile["name"]
 
+    # Fetch repository and member catalogs for all configured organizations
+    catalog_orgs: list[str] = []
+    seen_orgs: set[str] = set()
+    for raw_org in [default_org, *(config.get("orgs") or []), *(t[0] for t in targets)]:
+        clean_org = str(raw_org or "").strip()
+        if clean_org and clean_org.lower() not in seen_orgs:
+            seen_orgs.add(clean_org.lower())
+            catalog_orgs.append(clean_org)
+
+    org_catalog: dict[str, dict[str, Any]] = {}
+    if catalog_orgs:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            cat_futures = {executor.submit(fetch_org_catalog, org_name): org_name for org_name in catalog_orgs}
+            for future in as_completed(cat_futures):
+                org_name = cat_futures[future]
+                try:
+                    org_catalog[org_name] = future.result()
+                except Exception as exc:
+                    warnings.append(f"Org catalog failed ({org_name}): {exc}")
+
     output = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "org": default_org,
+        "orgs": catalog_orgs,
         "teamLogins": [d["login"] for d in devs_cfg],
         "domains": [
             {"id": d["id"], "label": d["label"], "color": d["color"]}
             for d in config.get("domains", [])
         ],
+        "orgCatalog": org_catalog,
         "users": users,
         "repos": repos_out,
         "commits": commits_out,

@@ -1,5 +1,8 @@
 {
   "org": "your-github-org",
+  "orgs": [
+    "your-github-org"
+  ],
   "devs": [
     {
       "login": "dev-github-login",

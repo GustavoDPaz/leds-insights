@@ -93,21 +93,25 @@
     btnLinkConfig: document.getElementById("btn-link-config"),
     cfgImportInput: document.getElementById("cfg-import-input"),
     btnExportConfig: document.getElementById("btn-export-config"),
-    cfgOrgInput: document.getElementById("cfg-org-input"),
+    cfgOrgStatus: document.getElementById("cfg-org-status"),
+    cfgOrgForm: document.getElementById("cfg-org-form"),
+    cfgOrgUrl: document.getElementById("cfg-org-url"),
+    cfgOrgChips: document.getElementById("cfg-org-chips"),
+    cfgGhToken: document.getElementById("cfg-gh-token"),
+    btnRefreshOrgApi: document.getElementById("btn-refresh-org-api"),
     cfgDomainsList: document.getElementById("cfg-domains-list"),
     cfgAddDomainForm: document.getElementById("cfg-add-domain-form"),
     cfgDomainLabel: document.getElementById("cfg-domain-label"),
     cfgDomainColor: document.getElementById("cfg-domain-color"),
-    cfgReposList: document.getElementById("cfg-repos-list"),
-    cfgAddRepoForm: document.getElementById("cfg-add-repo-form"),
-    cfgRepoName: document.getElementById("cfg-repo-name"),
-    cfgRepoDomain: document.getElementById("cfg-repo-domain"),
-    cfgDevsList: document.getElementById("cfg-devs-list"),
-    cfgAddDevForm: document.getElementById("cfg-add-dev-form"),
-    cfgDevLogin: document.getElementById("cfg-dev-login"),
-    cfgDevName: document.getElementById("cfg-dev-name"),
-    cfgDevEmails: document.getElementById("cfg-dev-emails"),
-    cfgDevNames: document.getElementById("cfg-dev-names"),
+    cfgReposSummary: document.getElementById("cfg-repos-summary"),
+    cfgRepoSearch: document.getElementById("cfg-repo-search"),
+    cfgRepoFilterState: document.getElementById("cfg-repo-filter-state"),
+    cfgDefaultDomain: document.getElementById("cfg-default-domain"),
+    cfgReposPicker: document.getElementById("cfg-repos-picker"),
+    cfgDevsSummary: document.getElementById("cfg-devs-summary"),
+    cfgDevSearch: document.getElementById("cfg-dev-search"),
+    cfgDevFilterState: document.getElementById("cfg-dev-filter-state"),
+    cfgDevsPicker: document.getElementById("cfg-devs-picker"),
     cfgCollectCmd: document.getElementById("cfg-collect-cmd"),
     btnCopyCollectCmd: document.getElementById("btn-copy-collect-cmd"),
     cfgSaveFeedback: document.getElementById("cfg-save-feedback"),
@@ -1557,10 +1561,12 @@
   }
 
   /* =========================================================================
-   * Workspace Config Editor (repos.config.json via File System Access / JSON)
+   * Workspace Config Editor (Guided Org Link -> Repos & Members Pickers)
    * ========================================================================= */
   let configDraft = null;
   let configFileHandle = null;
+  let activeConfigOrg = "";
+  const orgCatalogCache = new Map();
 
   function slugifyId(label) {
     return (
@@ -1571,6 +1577,24 @@
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "") || `domain-${Date.now()}`
     );
+  }
+
+  function extractOrgSlug(input) {
+    let val = String(input || "").trim();
+    if (!val) return "";
+    val = val.replace(/^@/, "");
+    if (/^https?:\/\//i.test(val) || /^github\.com\//i.test(val)) {
+      const normalized = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+      try {
+        const u = new URL(normalized);
+        const parts = u.pathname.split("/").filter(Boolean);
+        return parts[0] || "";
+      } catch {}
+    }
+    if (val.includes("/")) {
+      return val.split("/").filter(Boolean)[0] || "";
+    }
+    return val;
   }
 
   function normalizeConfigObject(raw) {
@@ -1612,8 +1636,20 @@
       });
     });
 
+    const org = String(src.org || "").trim();
+    const orgsSet = new Set();
+    const orgs = [];
+    [org, ...(Array.isArray(src.orgs) ? src.orgs : [])].forEach((o) => {
+      const clean = extractOrgSlug(o);
+      if (clean && !orgsSet.has(clean.toLowerCase())) {
+        orgsSet.add(clean.toLowerCase());
+        orgs.push(clean);
+      }
+    });
+
     return {
-      org: String(src.org || "").trim(),
+      org: org || orgs[0] || "",
+      orgs,
       devs,
       botPatterns: Array.isArray(src.botPatterns) && src.botPatterns.length ? src.botPatterns : [...DEFAULT_BOT_PATTERNS],
       domains
@@ -1686,16 +1722,154 @@
         names: []
       };
     });
-    return normalizeConfigObject({ org: data.org || "", devs, domains });
+    return normalizeConfigObject({ org: data.org || "", orgs: data.orgs || [], devs, domains });
+  }
+
+  function seedCatalogFromStats(data) {
+    if (!data?.orgCatalog) return;
+    Object.entries(data.orgCatalog).forEach(([orgName, cat]) => {
+      if (!cat) return;
+      orgCatalogCache.set(orgName.toLowerCase(), {
+        org: orgName,
+        source: "collect.py",
+        repos: Array.isArray(cat.repos) ? cat.repos : [],
+        members: Array.isArray(cat.members) ? cat.members : []
+      });
+    });
+  }
+
+  async function fetchOrgCatalogFromGitHub(orgName, { forceApi = false } = {}) {
+    const cleanOrg = extractOrgSlug(orgName);
+    if (!cleanOrg) return null;
+    const key = cleanOrg.toLowerCase();
+
+    if (!forceApi && orgCatalogCache.has(key)) {
+      return orgCatalogCache.get(key);
+    }
+
+    const token = els.cfgGhToken?.value?.trim() || "";
+    const headers = { Accept: "application/vnd.github+json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const fetchPaged = async (baseUrl) => {
+      const all = [];
+      for (let page = 1; page <= 5; page++) {
+        const res = await fetch(`${baseUrl}${baseUrl.includes("?") ? "&" : "?"}per_page=100&page=${page}`, { headers });
+        if (!res.ok) {
+          const err = new Error(`HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        const chunk = await res.json();
+        if (!Array.isArray(chunk) || !chunk.length) break;
+        all.push(...chunk);
+        if (chunk.length < 100) break;
+      }
+      return all;
+    };
+
+    try {
+      const [rawRepos, rawMembers] = await Promise.all([
+        fetchPaged(`https://api.github.com/orgs/${encodeURIComponent(cleanOrg)}/repos?type=all&sort=pushed`),
+        fetchPaged(`https://api.github.com/orgs/${encodeURIComponent(cleanOrg)}/${token ? "members" : "public_members"}`)
+      ]);
+
+      const entry = {
+        org: cleanOrg,
+        source: token ? "github-api-auth" : "github-api-public",
+        repos: rawRepos.map((r) => ({
+          name: r.name,
+          fullName: r.full_name,
+          description: (r.description || "").slice(0, 140),
+          isPrivate: Boolean(r.private),
+          isArchived: Boolean(r.archived),
+          primaryLanguage: r.language ? { name: r.language, color: "#71717A" } : null
+        })),
+        members: rawMembers.map((m) => ({
+          login: m.login,
+          name: m.login,
+          avatarUrl: m.avatar_url || null
+        }))
+      };
+
+      orgCatalogCache.set(key, entry);
+      return entry;
+    } catch (err) {
+      if (orgCatalogCache.has(key)) {
+        return orgCatalogCache.get(key);
+      }
+      return {
+        org: cleanOrg,
+        source: "error",
+        error: err.status === 404
+          ? "Org não encontrada ou privada (use token opcional ou rode python collect.py)."
+          : `Não foi possível consultar a API do GitHub (${err.message}).`,
+        repos: [],
+        members: []
+      };
+    }
+  }
+
+  async function ensureOrgSelected(orgInput, { forceApi = false } = {}) {
+    const cleanOrg = extractOrgSlug(orgInput);
+    if (!cleanOrg || !configDraft) return;
+    if (!configDraft.org) configDraft.org = cleanOrg;
+    if (!configDraft.orgs.some((o) => o.toLowerCase() === cleanOrg.toLowerCase())) {
+      configDraft.orgs.push(cleanOrg);
+    }
+    activeConfigOrg = cleanOrg;
+    if (els.cfgOrgUrl) els.cfgOrgUrl.value = cleanOrg;
+    if (els.cfgOrgStatus) els.cfgOrgStatus.textContent = `Carregando ${cleanOrg}...`;
+    persistConfigDraftLocal();
+
+    await fetchOrgCatalogFromGitHub(cleanOrg, { forceApi });
+    renderConfigModal();
+  }
+
+  function parseRepoParts(repoEntryName, defaultOrg) {
+    const raw = String(repoEntryName || "").trim();
+    if (raw.includes("/")) {
+      const [owner, name] = raw.split("/", 2);
+      return { owner: owner.trim(), name: name.trim() };
+    }
+    return { owner: defaultOrg, name: raw };
+  }
+
+  function formatRepoConfigName(orgName, repoShortName) {
+    if (!configDraft?.org || orgName.toLowerCase() === configDraft.org.toLowerCase()) {
+      return repoShortName;
+    }
+    return `${orgName}/${repoShortName}`;
+  }
+
+  function findConfiguredRepo(orgName, repoShortName) {
+    if (!configDraft) return null;
+    for (let dIdx = 0; dIdx < configDraft.domains.length; dIdx++) {
+      const dom = configDraft.domains[dIdx];
+      for (let rIdx = 0; rIdx < dom.repos.length; rIdx++) {
+        const repo = dom.repos[rIdx];
+        const parts = parseRepoParts(repo.name, configDraft.org);
+        if (
+          parts.owner.toLowerCase() === orgName.toLowerCase() &&
+          parts.name.toLowerCase() === repoShortName.toLowerCase()
+        ) {
+          return { dom, dIdx, repo, rIdx };
+        }
+      }
+    }
+    return null;
   }
 
   async function loadEditableConfig() {
+    if (state.data) seedCatalogFromStats(state.data);
+
     if (configFileHandle) {
       try {
         const perm = await configFileHandle.queryPermission({ mode: "read" });
         if (perm === "granted") {
           const file = await configFileHandle.getFile();
           configDraft = normalizeConfigObject(JSON.parse(await file.text()));
+          activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
           return;
         }
       } catch {}
@@ -1705,12 +1879,14 @@
       const saved = localStorage.getItem(STORAGE_KEYS.configDraft);
       if (saved) {
         configDraft = normalizeConfigObject(JSON.parse(saved));
+        activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
         return;
       }
     } catch {}
 
     if (state.data) {
       configDraft = buildDraftFromStats(state.data);
+      activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
       return;
     }
 
@@ -1718,15 +1894,18 @@
       const res = await fetch("./repos.config.example.json", { cache: "no-store" });
       if (res.ok) {
         configDraft = normalizeConfigObject(await res.json());
+        activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
         return;
       }
     } catch {}
 
     configDraft = normalizeConfigObject({
       org: "",
+      orgs: [],
       devs: [],
       domains: [{ id: "backend", label: "Backend", color: "#8B5CF6", repos: [] }]
     });
+    activeConfigOrg = "";
   }
 
   function persistConfigDraftLocal() {
@@ -1739,81 +1918,279 @@
   function renderConfigModal() {
     if (!configDraft) return;
     updateFileStatusBadge();
-    els.cfgOrgInput.value = configDraft.org || "";
     els.cfgSaveFeedback.textContent = "";
 
-    // Domains list
-    els.cfgDomainsList.innerHTML = configDraft.domains.length
-      ? configDraft.domains
+    if (!activeConfigOrg) {
+      activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
+    }
+    if (els.cfgOrgUrl && !els.cfgOrgUrl.value) {
+      els.cfgOrgUrl.value = activeConfigOrg;
+    }
+
+    // 1. Org chips + status
+    const activeCat = activeConfigOrg ? orgCatalogCache.get(activeConfigOrg.toLowerCase()) : null;
+    if (els.cfgOrgStatus) {
+      if (!activeConfigOrg) {
+        els.cfgOrgStatus.textContent = "Cole o link da org acima para listar projetos e devs";
+      } else if (activeCat?.error) {
+        els.cfgOrgStatus.textContent = activeCat.error;
+      } else if (activeCat) {
+        const srcTag = activeCat.source === "collect.py" ? "via collect.py" : "via GitHub API";
+        els.cfgOrgStatus.textContent = `${activeConfigOrg}: ${activeCat.repos.length} repos · ${activeCat.members.length} devs (${srcTag})`;
+      } else {
+        els.cfgOrgStatus.textContent = `Org ativa: ${activeConfigOrg} — clique em Carregar org`;
+      }
+    }
+
+    els.cfgOrgChips.innerHTML = configDraft.orgs.length
+      ? configDraft.orgs
           .map(
-            (dom, idx) => `
-          <div class="cfg-item" data-dom-idx="${idx}">
-            <div class="cfg-item-main">
-              <span class="lang-dot" style="background:${esc(dom.color)};width:10px;height:10px;"></span>
-              <span class="cfg-item-title">${esc(dom.label)}</span>
-              <span class="cfg-item-meta">${esc(dom.id)} · ${dom.repos.length} repos</span>
-            </div>
-            <div class="cfg-item-actions">
-              <button type="button" class="cfg-mini-btn danger" data-remove-dom="${idx}">Remover</button>
-            </div>
+            (orgName) => `
+          <div class="cfg-chip ${orgName.toLowerCase() === activeConfigOrg.toLowerCase() ? "active" : ""}" data-select-org="${esc(orgName)}">
+            <span>${esc(orgName)}</span>
+            ${
+              configDraft.orgs.length > 1
+                ? `<button type="button" class="cfg-chip-x" data-remove-org="${esc(orgName)}" title="Remover org">✕</button>`
+                : ""
+            }
           </div>`
           )
           .join("")
-      : `<div class="cfg-hint">Nenhum domínio cadastrado.</div>`;
+      : `<span class="cfg-hint">Nenhuma org selecionada ainda.</span>`;
 
-    els.cfgRepoDomain.innerHTML = configDraft.domains
-      .map((dom) => `<option value="${esc(dom.id)}">${esc(dom.label)}</option>`)
+    // 2. Domains chips + default domain dropdown
+    if (!configDraft.domains.length) {
+      configDraft.domains.push({ id: "geral", label: "Geral", color: "#3B82F6", repos: [] });
+    }
+
+    els.cfgDomainsList.innerHTML = configDraft.domains
+      .map(
+        (dom, idx) => `
+        <div class="cfg-chip">
+          <span class="lang-dot" style="background:${esc(dom.color)}"></span>
+          <span>${esc(dom.label)}</span>
+          <span class="cfg-item-meta">${dom.repos.filter((r) => r.enabled).length}</span>
+          ${
+            configDraft.domains.length > 1
+              ? `<button type="button" class="cfg-chip-x" data-remove-dom="${idx}" title="Remover domínio">✕</button>`
+              : ""
+          }
+        </div>`
+      )
       .join("");
 
-    // Repos flattened across domains
-    const repoRows = [];
-    configDraft.domains.forEach((dom, dIdx) => {
-      dom.repos.forEach((repo, rIdx) => {
-        repoRows.push({ dom, dIdx, repo, rIdx });
+    const prevDefaultDom = els.cfgDefaultDomain?.value;
+    if (els.cfgDefaultDomain) {
+      els.cfgDefaultDomain.innerHTML = configDraft.domains
+        .map((dom) => `<option value="${esc(dom.id)}">Domínio padrão: ${esc(dom.label)}</option>`)
+        .join("");
+      if (prevDefaultDom && configDraft.domains.some((d) => d.id === prevDefaultDom)) {
+        els.cfgDefaultDomain.value = prevDefaultDom;
+      }
+    }
+
+    // 3. Repos picker for active org (catalog repos + configured repos for this org)
+    const repoMap = new Map();
+    (activeCat?.repos || []).forEach((r) => {
+      if (!r?.name) return;
+      repoMap.set(r.name.toLowerCase(), {
+        name: r.name,
+        description: r.description || "",
+        isPrivate: Boolean(r.isPrivate),
+        isArchived: Boolean(r.isArchived),
+        lang: r.primaryLanguage?.name || ""
       });
     });
 
-    els.cfgReposList.innerHTML = repoRows.length
-      ? repoRows
-          .map(
-            ({ dom, dIdx, repo, rIdx }) => `
-          <div class="cfg-item ${repo.enabled ? "" : "disabled"}">
-            <div class="cfg-item-main">
-              <span class="lang-dot" style="background:${esc(dom.color)}"></span>
-              <span class="cfg-item-title">${esc(repo.name)}</span>
-              <span class="cfg-item-meta">${esc(dom.label)}</span>
-            </div>
-            <div class="cfg-item-actions">
-              <button type="button" class="cfg-mini-btn ${repo.enabled ? "active" : ""}" data-toggle-repo="${dIdx}:${rIdx}">
-                ${repo.enabled ? "Conectado" : "Desconectado"}
-              </button>
-              <button type="button" class="cfg-mini-btn danger" data-remove-repo="${dIdx}:${rIdx}">Remover</button>
-            </div>
-          </div>`
-          )
-          .join("")
-      : `<div class="cfg-hint">Nenhum projeto conectado ainda.</div>`;
+    configDraft.domains.forEach((dom) => {
+      dom.repos.forEach((r) => {
+        const parts = parseRepoParts(r.name, configDraft.org);
+        if (activeConfigOrg && parts.owner.toLowerCase() !== activeConfigOrg.toLowerCase()) return;
+        const k = parts.name.toLowerCase();
+        if (!repoMap.has(k)) {
+          repoMap.set(k, {
+            name: parts.name,
+            description: "",
+            isPrivate: false,
+            isArchived: false,
+            lang: ""
+          });
+        }
+      });
+    });
 
-    // Devs list
-    els.cfgDevsList.innerHTML = configDraft.devs.length
-      ? configDraft.devs
-          .map((dev, idx) => {
-            const aliasCount = dev.emails.length + dev.names.length;
+    const repoQuery = (els.cfgRepoSearch?.value || "").trim().toLowerCase();
+    const repoFilterState = els.cfgRepoFilterState?.value || "all";
+
+    const repoItems = Array.from(repoMap.values())
+      .map((item) => {
+        const match = activeConfigOrg ? findConfiguredRepo(activeConfigOrg, item.name) : null;
+        const isConnected = Boolean(match?.repo?.enabled);
+        return { ...item, match, isConnected };
+      })
+      .filter((item) => {
+        if (repoQuery && !item.name.toLowerCase().includes(repoQuery) && !item.description.toLowerCase().includes(repoQuery)) {
+          return false;
+        }
+        if (repoFilterState === "connected" && !item.isConnected) return false;
+        if (repoFilterState === "available" && item.isConnected) return false;
+        return true;
+      })
+      .sort((a, b) => Number(b.isConnected) - Number(a.isConnected) || a.name.localeCompare(b.name));
+
+    const totalConnected = configDraft.domains.reduce(
+      (sum, dom) => sum + dom.repos.filter((r) => r.enabled).length,
+      0
+    );
+    if (els.cfgReposSummary) {
+      els.cfgReposSummary.textContent = `${totalConnected} projetos conectados no workspace`;
+    }
+
+    els.cfgReposPicker.innerHTML = repoItems.length
+      ? repoItems
+          .map((item) => {
+            const currentDomId = item.match?.dom?.id || els.cfgDefaultDomain?.value || configDraft.domains[0]?.id;
+            const domOptions = configDraft.domains
+              .map(
+                (d) =>
+                  `<option value="${esc(d.id)}" ${d.id === currentDomId ? "selected" : ""}>${esc(d.label)}</option>`
+              )
+              .join("");
+
             return `
-          <div class="cfg-item">
-            <div class="cfg-item-main">
-              <span class="cfg-item-title">${esc(dev.displayName || dev.login)}</span>
-              <span class="cfg-item-meta">@${esc(dev.login)}${aliasCount ? ` · ${aliasCount} aliases` : ""}</span>
-            </div>
-            <div class="cfg-item-actions">
-              <button type="button" class="cfg-mini-btn danger" data-remove-dev="${idx}">Remover</button>
-            </div>
-          </div>`;
+            <div class="cfg-item ${item.match && !item.isConnected ? "disabled" : ""}">
+              <div class="cfg-item-main">
+                <span class="cfg-item-title">${esc(item.name)}</span>
+                ${item.isPrivate ? `<span class="cfg-badge">Privado</span>` : ""}
+                ${item.isArchived ? `<span class="cfg-badge">Arquivado</span>` : ""}
+                ${item.lang ? `<span class="cfg-badge">${esc(item.lang)}</span>` : ""}
+              </div>
+              <div class="cfg-item-actions">
+                <select class="select-control" data-repo-domain="${esc(item.name)}" aria-label="Domínio de ${esc(item.name)}">
+                  ${domOptions}
+                </select>
+                <button type="button" class="cfg-mini-btn ${item.isConnected ? "active" : ""}" data-toggle-org-repo="${esc(item.name)}">
+                  ${item.isConnected ? "Conectado" : item.match ? "Reconectar" : "+ Conectar"}
+                </button>
+                ${
+                  item.match
+                    ? `<button type="button" class="cfg-mini-btn danger" data-remove-org-repo="${esc(item.name)}" title="Remover da lista">✕</button>`
+                    : ""
+                }
+              </div>
+            </div>`;
           })
           .join("")
-      : `<div class="cfg-hint">Nenhum dev cadastrado (o dashboard exibirá todos os contribuidores dos projetos).</div>`;
+      : `<div class="cfg-hint">${
+          activeConfigOrg
+            ? "Nenhum repositório encontrado para este filtro. Carregue a org ou verifique se ela é pública / informe token opcional."
+            : "Informe o link de uma organização acima para listar os projetos."
+        }</div>`;
 
-    // Wire dynamic buttons inside modal lists
+    // 4. Devs picker for active org (org members + configured team devs)
+    const memberMap = new Map();
+    (activeCat?.members || []).forEach((m) => {
+      if (!m?.login) return;
+      memberMap.set(m.login.toLowerCase(), {
+        login: m.login,
+        displayName: m.name || m.login,
+        avatarUrl: m.avatarUrl || null
+      });
+    });
+    configDraft.devs.forEach((d) => {
+      const k = d.login.toLowerCase();
+      const existing = memberMap.get(k);
+      const knownAvatar = existing?.avatarUrl || state.data?.users?.[d.login]?.avatarUrl || null;
+      memberMap.set(k, {
+        login: d.login,
+        displayName: d.displayName || existing?.displayName || d.login,
+        avatarUrl: knownAvatar
+      });
+    });
+
+    const devQuery = (els.cfgDevSearch?.value || "").trim().toLowerCase();
+    const devFilterState = els.cfgDevFilterState?.value || "all";
+
+    const devItems = Array.from(memberMap.values())
+      .map((m) => {
+        const cfgDev = configDraft.devs.find((d) => d.login.toLowerCase() === m.login.toLowerCase()) || null;
+        return { ...m, cfgDev, isSelected: Boolean(cfgDev) };
+      })
+      .filter((m) => {
+        if (devQuery && !m.login.toLowerCase().includes(devQuery) && !m.displayName.toLowerCase().includes(devQuery)) {
+          return false;
+        }
+        if (devFilterState === "selected" && !m.isSelected) return false;
+        return true;
+      })
+      .sort((a, b) => Number(b.isSelected) - Number(a.isSelected) || a.login.localeCompare(b.login));
+
+    if (els.cfgDevsSummary) {
+      els.cfgDevsSummary.textContent = `${configDraft.devs.length} devs selecionados no time`;
+    }
+
+    els.cfgDevsPicker.innerHTML = devItems.length
+      ? devItems
+          .map((m) => {
+            const initials = getInitials(m.displayName || m.login);
+            return `
+            <div class="cfg-dev-card ${m.isSelected ? "selected" : ""}">
+              <div class="cfg-dev-card-top">
+                <div class="cfg-dev-info">
+                  <span class="avatar">${
+                    m.avatarUrl ? `<img src="${esc(m.avatarUrl)}" alt="" loading="lazy" />` : esc(initials)
+                  }</span>
+                  <div class="cfg-dev-names">
+                    <strong>${esc(m.displayName || m.login)}</strong>
+                    <span>@${esc(m.login)}</span>
+                  </div>
+                </div>
+                <button type="button" class="cfg-mini-btn ${m.isSelected ? "active" : ""}" data-toggle-org-dev="${esc(m.login)}">
+                  ${m.isSelected ? "No time" : "+ Time"}
+                </button>
+              </div>
+              ${
+                m.cfgDev
+                  ? `<details class="cfg-alias-box">
+                      <summary>Aliases de commit (${m.cfgDev.emails.length + m.cfgDev.names.length})</summary>
+                      <input type="text" class="cfg-input" data-dev-emails="${esc(m.login)}" value="${esc(m.cfgDev.emails.join(", "))}" placeholder="E-mails separados por vírgula" />
+                      <input type="text" class="cfg-input" data-dev-names="${esc(m.login)}" value="${esc(m.cfgDev.names.join(", "))}" placeholder="Nomes no git separados por vírgula" />
+                    </details>`
+                  : ""
+              }
+            </div>`;
+          })
+          .join("")
+      : `<div class="cfg-hint">${
+          activeConfigOrg
+            ? "Nenhum membro visível para esta org. Se os membros forem privados, informe um token opcional acima ou rode python collect.py."
+            : "Informe o link de uma organização acima para listar os devs."
+        }</div>`;
+
+    // Wire dynamic controls
+    els.cfgOrgChips.querySelectorAll("[data-select-org]").forEach((chip) => {
+      chip.addEventListener("click", (e) => {
+        if (e.target.closest("[data-remove-org]")) return;
+        ensureOrgSelected(chip.dataset.selectOrg);
+      });
+    });
+
+    els.cfgOrgChips.querySelectorAll("[data-remove-org]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const target = btn.dataset.removeOrg;
+        configDraft.orgs = configDraft.orgs.filter((o) => o.toLowerCase() !== target.toLowerCase());
+        if (configDraft.org.toLowerCase() === target.toLowerCase()) {
+          configDraft.org = configDraft.orgs[0] || "";
+        }
+        if (activeConfigOrg.toLowerCase() === target.toLowerCase()) {
+          activeConfigOrg = configDraft.orgs[0] || "";
+        }
+        persistConfigDraftLocal();
+        renderConfigModal();
+      });
+    });
+
     els.cfgDomainsList.querySelectorAll("[data-remove-dom]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = Number(btn.dataset.removeDom);
@@ -1823,40 +2200,99 @@
       });
     });
 
-    els.cfgReposList.querySelectorAll("[data-toggle-repo]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const [dIdx, rIdx] = btn.dataset.toggleRepo.split(":").map(Number);
-        const item = configDraft.domains[dIdx]?.repos[rIdx];
-        if (!item) return;
-        item.enabled = !item.enabled;
+    els.cfgReposPicker.querySelectorAll("[data-repo-domain]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const repoShort = sel.dataset.repoDomain;
+        const targetDomId = sel.value;
+        const match = findConfiguredRepo(activeConfigOrg, repoShort);
+        if (!match || match.dom.id === targetDomId) return;
+        const [moved] = match.dom.repos.splice(match.rIdx, 1);
+        const destDom = configDraft.domains.find((d) => d.id === targetDomId);
+        if (destDom && moved) destDom.repos.push(moved);
         persistConfigDraftLocal();
         renderConfigModal();
       });
     });
 
-    els.cfgReposList.querySelectorAll("[data-remove-repo]").forEach((btn) => {
+    els.cfgReposPicker.querySelectorAll("[data-toggle-org-repo]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const [dIdx, rIdx] = btn.dataset.removeRepo.split(":").map(Number);
-        configDraft.domains[dIdx]?.repos.splice(rIdx, 1);
+        const repoShort = btn.dataset.toggleOrgRepo;
+        const match = findConfiguredRepo(activeConfigOrg, repoShort);
+        if (match) {
+          match.repo.enabled = !match.repo.enabled;
+        } else {
+          const domSelect = els.cfgReposPicker.querySelector(`[data-repo-domain="${CSS.escape(repoShort)}"]`);
+          const domId = domSelect?.value || els.cfgDefaultDomain?.value || configDraft.domains[0]?.id;
+          const destDom = configDraft.domains.find((d) => d.id === domId) || configDraft.domains[0];
+          if (destDom) {
+            destDom.repos.push({ name: formatRepoConfigName(activeConfigOrg, repoShort), enabled: true });
+          }
+        }
         persistConfigDraftLocal();
         renderConfigModal();
       });
     });
 
-    els.cfgDevsList.querySelectorAll("[data-remove-dev]").forEach((btn) => {
+    els.cfgReposPicker.querySelectorAll("[data-remove-org-repo]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.removeDev);
-        configDraft.devs.splice(idx, 1);
+        const repoShort = btn.dataset.removeOrgRepo;
+        const match = findConfiguredRepo(activeConfigOrg, repoShort);
+        if (match) {
+          match.dom.repos.splice(match.rIdx, 1);
+          persistConfigDraftLocal();
+          renderConfigModal();
+        }
+      });
+    });
+
+    els.cfgDevsPicker.querySelectorAll("[data-toggle-org-dev]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const login = btn.dataset.toggleOrgDev;
+        const idx = configDraft.devs.findIndex((d) => d.login.toLowerCase() === login.toLowerCase());
+        if (idx >= 0) {
+          configDraft.devs.splice(idx, 1);
+        } else {
+          const info = memberMap.get(login.toLowerCase());
+          configDraft.devs.push({
+            login,
+            displayName: info?.displayName || login,
+            emails: [],
+            names: []
+          });
+        }
         persistConfigDraftLocal();
         renderConfigModal();
+      });
+    });
+
+    els.cfgDevsPicker.querySelectorAll("[data-dev-emails]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const dev = configDraft.devs.find((d) => d.login.toLowerCase() === input.dataset.devEmails.toLowerCase());
+        if (dev) {
+          dev.emails = input.value.split(",").map((s) => s.trim()).filter(Boolean);
+          persistConfigDraftLocal();
+        }
+      });
+    });
+
+    els.cfgDevsPicker.querySelectorAll("[data-dev-names]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const dev = configDraft.devs.find((d) => d.login.toLowerCase() === input.dataset.devNames.toLowerCase());
+        if (dev) {
+          dev.names = input.value.split(",").map((s) => s.trim()).filter(Boolean);
+          persistConfigDraftLocal();
+        }
       });
     });
   }
 
   async function openConfigModal() {
     await loadEditableConfig();
-    renderConfigModal();
     els.configModal.classList.remove("hidden");
+    renderConfigModal();
+    if (activeConfigOrg && !orgCatalogCache.has(activeConfigOrg.toLowerCase())) {
+      await ensureOrgSelected(activeConfigOrg);
+    }
   }
 
   function closeConfigModal() {
@@ -1877,7 +2313,6 @@
 
   async function saveConfigToDiskOrDownload() {
     if (!configDraft) return;
-    configDraft.org = els.cfgOrgInput.value.trim();
     persistConfigDraftLocal();
     const serialized = `${JSON.stringify(configDraft, null, 2)}\n`;
 
@@ -1910,12 +2345,20 @@
       if (e.target === els.configModal) closeConfigModal();
     });
 
-    els.cfgOrgInput?.addEventListener("input", () => {
-      if (configDraft) {
-        configDraft.org = els.cfgOrgInput.value.trim();
-        persistConfigDraftLocal();
-      }
+    els.cfgOrgForm?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      ensureOrgSelected(els.cfgOrgUrl.value);
     });
+
+    els.btnRefreshOrgApi?.addEventListener("click", () => {
+      const target = els.cfgOrgUrl?.value || activeConfigOrg;
+      if (target) ensureOrgSelected(target, { forceApi: true });
+    });
+
+    els.cfgRepoSearch?.addEventListener("input", renderConfigModal);
+    els.cfgRepoFilterState?.addEventListener("change", renderConfigModal);
+    els.cfgDevSearch?.addEventListener("input", renderConfigModal);
+    els.cfgDevFilterState?.addEventListener("change", renderConfigModal);
 
     els.btnLinkConfig?.addEventListener("click", async () => {
       if (!("showOpenFilePicker" in window)) {
@@ -1932,8 +2375,10 @@
         await saveStoredFileHandle(handle);
         const file = await handle.getFile();
         configDraft = normalizeConfigObject(JSON.parse(await file.text()));
+        activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
         persistConfigDraftLocal();
         renderConfigModal();
+        if (activeConfigOrg) await ensureOrgSelected(activeConfigOrg);
         els.cfgSaveFeedback.textContent = `Arquivo ${handle.name} vinculado!`;
       } catch (err) {
         if (err?.name !== "AbortError") {
@@ -1947,8 +2392,10 @@
       if (!file) return;
       try {
         configDraft = normalizeConfigObject(JSON.parse(await file.text()));
+        activeConfigOrg = configDraft.org || configDraft.orgs[0] || "";
         persistConfigDraftLocal();
         renderConfigModal();
+        if (activeConfigOrg) await ensureOrgSelected(activeConfigOrg);
         els.cfgSaveFeedback.textContent = "Configuração importada!";
       } catch (err) {
         els.cfgSaveFeedback.textContent = `JSON inválido: ${err.message}`;
@@ -1959,7 +2406,6 @@
 
     els.btnExportConfig?.addEventListener("click", () => {
       if (!configDraft) return;
-      configDraft.org = els.cfgOrgInput.value.trim();
       persistConfigDraftLocal();
       downloadConfigJson(configDraft);
       els.cfgSaveFeedback.textContent = "repos.config.json exportado.";
@@ -1977,53 +2423,6 @@
       }
       configDraft.domains.push({ id, label, color, repos: [] });
       els.cfgDomainLabel.value = "";
-      persistConfigDraftLocal();
-      renderConfigModal();
-    });
-
-    els.cfgAddRepoForm?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (!configDraft) return;
-      const repoName = els.cfgRepoName.value.trim();
-      const domId = els.cfgRepoDomain.value;
-      if (!repoName || !domId) return;
-      const dom = configDraft.domains.find((d) => d.id === domId);
-      if (!dom) return;
-      const exists = dom.repos.some((r) => r.name.toLowerCase() === repoName.toLowerCase());
-      if (!exists) {
-        dom.repos.push({ name: repoName, enabled: true });
-      }
-      els.cfgRepoName.value = "";
-      persistConfigDraftLocal();
-      renderConfigModal();
-    });
-
-    els.cfgAddDevForm?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (!configDraft) return;
-      const login = els.cfgDevLogin.value.trim().replace(/^@/, "");
-      if (!login) return;
-      const displayName = els.cfgDevName.value.trim() || login;
-      const splitCsv = (val) =>
-        String(val || "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-      const emails = splitCsv(els.cfgDevEmails.value);
-      const names = splitCsv(els.cfgDevNames.value);
-
-      const existing = configDraft.devs.find((d) => d.login.toLowerCase() === login.toLowerCase());
-      if (existing) {
-        existing.displayName = displayName;
-        existing.emails = Array.from(new Set([...existing.emails, ...emails]));
-        existing.names = Array.from(new Set([...existing.names, ...names]));
-      } else {
-        configDraft.devs.push({ login, displayName, emails, names });
-      }
-      els.cfgDevLogin.value = "";
-      els.cfgDevName.value = "";
-      els.cfgDevEmails.value = "";
-      els.cfgDevNames.value = "";
       persistConfigDraftLocal();
       renderConfigModal();
     });
@@ -2170,6 +2569,7 @@
 
       const isFirstLoad = !state.data;
       state.data = data;
+      seedCatalogFromStats(data);
       privacyMaps = buildPrivacyMaps(data);
       els.errorBanner.classList.add("hidden");
 

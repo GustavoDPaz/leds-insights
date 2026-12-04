@@ -331,8 +331,8 @@
     <div class="modal-panel">
       <div class="modal-head">
         <div>
-          <h2 id="config-modal-title">Configurar Projetos, Domínios e Devs</h2>
-          <p class="modal-sub">Edite o <code>repos.config.json</code> pela interface para o próximo ciclo do <code>collect.py</code>.</p>
+          <h2 id="config-modal-title">Configurar Workspace via Organização</h2>
+          <p class="modal-sub">Informe o link ou nome da organização do GitHub para selecionar projetos e devs da org.</p>
         </div>
         <button type="button" id="btn-close-config" class="icon-btn" aria-label="Fechar configuração">✕</button>
       </div>
@@ -352,20 +352,32 @@
       <div class="modal-body">
         <section class="cfg-section">
           <div class="cfg-section-head">
-            <h3>Organização padrão</h3>
-            <span class="cfg-hint">Usada quando o projeto for informado sem prefixo <code>org/repo</code></span>
+            <h3>1. Organização do GitHub</h3>
+            <span class="cfg-hint" id="cfg-org-status">Cole o link da org ou selecione uma org carregada</span>
           </div>
-          <div class="cfg-row">
-            <input type="text" id="cfg-org-input" class="cfg-input" placeholder="ex: minha-organizacao" />
-          </div>
+
+          <form id="cfg-org-form" class="cfg-inline-form">
+            <input type="text" id="cfg-org-url" class="cfg-input" placeholder="https://github.com/sua-organizacao ou nome-da-org" required />
+            <button type="submit" id="btn-load-org" class="cta-pill active">Carregar org</button>
+          </form>
+
+          <div id="cfg-org-chips" class="cfg-chips-row"></div>
+
+          <details class="cfg-token-details">
+            <summary>Org privada ainda não coletada? Token GitHub opcional (fica só na memória desta aba)</summary>
+            <div class="cfg-inline-form" style="margin-top:8px;">
+              <input type="password" id="cfg-gh-token" class="cfg-input" placeholder="ghp_... (opcional, usado apenas para listar repos/membros privados na hora)" autocomplete="off" />
+              <button type="button" id="btn-refresh-org-api" class="icon-btn">Buscar da API agora</button>
+            </div>
+          </details>
         </section>
 
         <section class="cfg-section">
           <div class="cfg-section-head">
-            <h3>Domínios</h3>
-            <span class="cfg-hint">Agrupam os repositórios no radar e nos gráficos de fluxo</span>
+            <h3>2. Domínios</h3>
+            <span class="cfg-hint">Categorias para agrupar os projetos selecionados</span>
           </div>
-          <div id="cfg-domains-list" class="cfg-list"></div>
+          <div id="cfg-domains-list" class="cfg-chips-row"></div>
           <form id="cfg-add-domain-form" class="cfg-inline-form">
             <input type="text" id="cfg-domain-label" class="cfg-input" placeholder="Novo domínio (ex: Mobile)" required />
             <input type="color" id="cfg-domain-color" class="cfg-color-input" value="#3B82F6" title="Cor do domínio" />
@@ -375,30 +387,34 @@
 
         <section class="cfg-section">
           <div class="cfg-section-head">
-            <h3>Projetos conectados</h3>
-            <span class="cfg-hint">Conecte ou desconecte repositórios (<code>repo</code> ou <code>outra-org/repo</code>)</span>
+            <h3>3. Projetos da organização</h3>
+            <span class="cfg-hint" id="cfg-repos-summary">Selecione os repositórios que o collect.py deve acompanhar</span>
           </div>
-          <div id="cfg-repos-list" class="cfg-list"></div>
-          <form id="cfg-add-repo-form" class="cfg-inline-form">
-            <input type="text" id="cfg-repo-name" class="cfg-input" placeholder="nome-do-repo ou org/nome-do-repo" required />
-            <select id="cfg-repo-domain" class="select-control"></select>
-            <button type="submit" class="cta-pill">+ Conectar projeto</button>
-          </form>
+          <div class="cfg-picker-toolbar">
+            <input type="search" id="cfg-repo-search" class="cfg-input" placeholder="Buscar repositório na org..." />
+            <select id="cfg-repo-filter-state" class="select-control" aria-label="Filtrar projetos">
+              <option value="all">Todos da org</option>
+              <option value="connected">Conectados</option>
+              <option value="available">Não conectados</option>
+            </select>
+            <select id="cfg-default-domain" class="select-control" title="Domínio padrão ao conectar" aria-label="Domínio padrão ao conectar"></select>
+          </div>
+          <div id="cfg-repos-picker" class="cfg-list"></div>
         </section>
 
         <section class="cfg-section">
           <div class="cfg-section-head">
-            <h3>Devs do time</h3>
-            <span class="cfg-hint">Restringe/destaca o time e unifica e-mails/nomes de commit</span>
+            <h3>4. Devs da organização</h3>
+            <span class="cfg-hint" id="cfg-devs-summary">Selecione os membros da org para compor o time</span>
           </div>
-          <div id="cfg-devs-list" class="cfg-list"></div>
-          <form id="cfg-add-dev-form" class="cfg-dev-form">
-            <input type="text" id="cfg-dev-login" class="cfg-input" placeholder="Login GitHub (ex: maria-dev)" required />
-            <input type="text" id="cfg-dev-name" class="cfg-input" placeholder="Nome de exibição (opcional)" />
-            <input type="text" id="cfg-dev-emails" class="cfg-input" placeholder="E-mails de commit (separados por vírgula)" />
-            <input type="text" id="cfg-dev-names" class="cfg-input" placeholder="Nomes no git (separados por vírgula)" />
-            <button type="submit" class="cta-pill">+ Adicionar dev</button>
-          </form>
+          <div class="cfg-picker-toolbar">
+            <input type="search" id="cfg-dev-search" class="cfg-input" placeholder="Buscar dev da org por nome ou @login..." />
+            <select id="cfg-dev-filter-state" class="select-control" aria-label="Filtrar devs">
+              <option value="all">Todos da org</option>
+              <option value="selected">No time</option>
+            </select>
+          </div>
+          <div id="cfg-devs-picker" class="cfg-dev-grid"></div>
         </section>
       </div>
 
