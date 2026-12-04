@@ -24,15 +24,22 @@ gh auth status
 
 ### Pela interface web (recomendado)
 
-1. Suba o site estático (ex.: `python -m http.server 4173` ou `.\serve.ps1`) e abra `http://localhost:4173`.
-2. Clique em **Projetos & Devs** (ou no botão de configuração inicial se ainda não existir `data/stats.json`).
+1. Suba o site estático (ex.: `python -m http.server 4173` ou `.\serve.ps1`) ou publique no **SOL (SFS)** com `wrangler.jsonc` + `src/index.js`.
+2. Clique em **Conectar GitHub** (no SFS usa GitHub App Device Flow sem `client_secret` via `GITHUB_CLIENT_ID`, listando automaticamente suas orgs em `GET /user/orgs`; localmente também aceita Token PAT opcional na aba) — ou clique em **Projetos & Devs**.
 3. Opcionalmente clique em **Vincular `repos.config.json`** (Chrome/Edge em `localhost`) para que as alterações feitas na UI sejam gravadas diretamente no arquivo do disco; em outros navegadores, use **Baixar JSON** / **Importar JSON**.
 4. Configure:
-   - **Organização padrão (`org`)**: usada quando um repositório é informado sem prefixo `org/repo`.
+   - **Conta GitHub & Organizações**: clique em qualquer organização da sua conta conectada ou cole o link/nome da org.
    - **Domínios**: nome e cor dos grupos de repositórios (ex.: Backend, Frontend, Infra).
-   - **Projetos conectados**: adicione `nome-repo` ou `outra-org/nome-repo`, ligue/desligue (**Conectado** / **Desconectado**) ou remova.
-   - **Devs do time (`devs`)**: adicione logins do GitHub (e aliases opcionais de e-mail/nome de commit). Quando houver devs cadastrados, o painel permite alternar entre **Só time** e **Todos os devs**.
+   - **Projetos da organização**: selecione os repositórios reais da org, ligue/desligue (**Conectado** / **Reconectar**) ou remova.
+   - **Devs da organização**: selecione os membros da org para compor `devs` (e adicione aliases opcionais de e-mail/nome de commit). Quando houver devs cadastrados, o painel permite alternar entre **Só time** e **Todos os devs**.
 5. Salve e execute `python collect.py`.
+
+#### Configurando o botão "Conectar GitHub" no SOL (SFS)
+
+1. No GitHub (`https://github.com/settings/apps/new`), crie um **GitHub App** com:
+   - **Enable Device Flow** marcado;
+   - Permissões de leitura (*Repository*: `Metadata`, `Contents`, `Pull requests`; *Organization*: `Members`).
+2. Copie o **Client ID** público (não precisa de `client_secret`) e adicione a variável `GITHUB_CLIENT_ID` nas configurações do Worker no SOL (ou informe diretamente na UI).
 
 ### Manualmente via terminal
 

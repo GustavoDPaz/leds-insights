@@ -1651,3 +1651,79 @@ html, body {
     grid-column: span 1;
   }
 }
+
+/* GitHub Device Flow & Account Auth UI */
+.cfg-gh-auth-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.cfg-gh-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cfg-gh-user-meta strong {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.cfg-gh-user-meta span {
+  display: block;
+  font-size: 11px;
+  color: var(--sem-emerald);
+}
+
+.cfg-device-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.cfg-device-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cfg-device-code {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--ink);
+}
+
+.cfg-device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cfg-org-avatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+#btn-github-auth .avatar {
+  width: 18px;
+  height: 18px;
+}

@@ -1,0 +1,12 @@
+{
+  "name": "leds-insights",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01",
+  "assets": {
+    "directory": ".",
+    "not_found_handling": "404-page"
+  },
+  "vars": {
+    "GITHUB_CLIENT_ID": ""
+  }
+}

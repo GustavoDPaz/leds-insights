@@ -4,7 +4,9 @@
   const STORAGE_KEYS = {
     accent: "leds_insights_accent",
     focusUser: "leds_insights_focus_user",
-    configDraft: "leds_insights_config_draft"
+    configDraft: "leds_insights_config_draft",
+    ghToken: "leds_insights_gh_token",
+    ghClientId: "leds_insights_gh_client_id"
   };
 
   const DEFAULT_BOT_PATTERNS = [
@@ -54,6 +56,8 @@
     botsLabel: document.getElementById("bots-label"),
     togglePrivacy: document.getElementById("toggle-privacy"),
     btnReloadData: document.getElementById("btn-reload-data"),
+    btnGithubAuth: document.getElementById("btn-github-auth"),
+    githubAuthLabel: document.getElementById("github-auth-label"),
     btnOpenConfig: document.getElementById("btn-open-config"),
     heatmapMode: document.getElementById("heatmap-mode"),
     velocityMetricMode: document.getElementById("velocity-metric-mode"),
@@ -94,11 +98,21 @@
     cfgImportInput: document.getElementById("cfg-import-input"),
     btnExportConfig: document.getElementById("btn-export-config"),
     cfgOrgStatus: document.getElementById("cfg-org-status"),
+    cfgGhAuthPanel: document.getElementById("cfg-gh-auth-panel"),
+    cfgGhDeviceBox: document.getElementById("cfg-gh-device-box"),
+    cfgGhUserCode: document.getElementById("cfg-gh-user-code"),
+    btnGhOpenVerify: document.getElementById("btn-gh-open-verify"),
+    btnGhDeviceCancel: document.getElementById("btn-gh-device-cancel"),
+    cfgGhDeviceStatus: document.getElementById("cfg-gh-device-status"),
+    cfgUserOrgsWrap: document.getElementById("cfg-user-orgs-wrap"),
+    cfgUserOrgsList: document.getElementById("cfg-user-orgs-list"),
     cfgOrgForm: document.getElementById("cfg-org-form"),
     cfgOrgUrl: document.getElementById("cfg-org-url"),
     cfgOrgChips: document.getElementById("cfg-org-chips"),
+    cfgGhAdvancedDetails: document.getElementById("cfg-gh-advanced-details"),
+    cfgGhClientId: document.getElementById("cfg-gh-client-id"),
     cfgGhToken: document.getElementById("cfg-gh-token"),
-    btnRefreshOrgApi: document.getElementById("btn-refresh-org-api"),
+    btnUsePat: document.getElementById("btn-use-pat"),
     cfgDomainsList: document.getElementById("cfg-domains-list"),
     cfgAddDomainForm: document.getElementById("cfg-add-domain-form"),
     cfgDomainLabel: document.getElementById("cfg-domain-label"),
@@ -1568,6 +1582,277 @@
   let activeConfigOrg = "";
   const orgCatalogCache = new Map();
 
+  const ghSession = {
+    token: "",
+    user: null,
+    orgs: [],
+    deviceFlowSupported: false,
+    hasDefaultClientId: false,
+    pollingTimer: null,
+    activeDeviceCode: null,
+    activeUserCode: "",
+    activeVerifyUrl: "https://github.com/login/device"
+  };
+
+  function getActiveGitHubToken() {
+    return ghSession.token || els.cfgGhToken?.value?.trim() || "";
+  }
+
+  function syncTopbarAuthUi() {
+    if (!els.btnGithubAuth || !els.githubAuthLabel) return;
+    if (ghSession.user) {
+      els.btnGithubAuth.classList.add("active");
+      const avatar = ghSession.user.avatar_url
+        ? `<span class="avatar"><img src="${esc(ghSession.user.avatar_url)}" alt="" /></span>`
+        : "";
+      els.btnGithubAuth.innerHTML = `${avatar}<span class="icon-btn-label" id="github-auth-label">@${esc(ghSession.user.login)}</span>`;
+    } else {
+      els.btnGithubAuth.classList.remove("active");
+      els.btnGithubAuth.innerHTML = `
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+        </svg>
+        <span class="icon-btn-label" id="github-auth-label">Conectar GitHub</span>
+      `;
+    }
+    els.githubAuthLabel = document.getElementById("github-auth-label");
+  }
+
+  function clearNonCollectCatalogCache() {
+    for (const [k, v] of orgCatalogCache.entries()) {
+      if (v.source !== "collect.py") orgCatalogCache.delete(k);
+    }
+  }
+
+  function disconnectGitHubAccount() {
+    stopDeviceFlowPolling();
+    ghSession.token = "";
+    ghSession.user = null;
+    ghSession.orgs = [];
+    try {
+      localStorage.removeItem(STORAGE_KEYS.ghToken);
+    } catch {}
+    clearNonCollectCatalogCache();
+    syncTopbarAuthUi();
+    if (!els.configModal.classList.contains("hidden")) {
+      renderConfigModal();
+    }
+  }
+
+  async function checkSfsDeviceSupport() {
+    try {
+      const res = await fetch("/api/github/config", { cache: "no-store" });
+      if (!res.ok) return;
+      const payload = await res.json();
+      ghSession.deviceFlowSupported = Boolean(payload?.deviceFlowSupported);
+      ghSession.hasDefaultClientId = Boolean(payload?.hasDefaultClientId);
+    } catch {
+      ghSession.deviceFlowSupported = false;
+      ghSession.hasDefaultClientId = false;
+    }
+  }
+
+  async function fetchGitHubAccountAndOrgs(tokenOverride = null) {
+    const token = tokenOverride || ghSession.token;
+    if (!token) return false;
+    const headers = {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`
+    };
+    try {
+      const userRes = await fetch("https://api.github.com/user", { headers });
+      if (userRes.status === 401) {
+        disconnectGitHubAccount();
+        return false;
+      }
+      if (!userRes.ok) throw new Error(`HTTP ${userRes.status}`);
+      const user = await userRes.json();
+
+      const orgsRes = await fetch("https://api.github.com/user/orgs?per_page=100", { headers });
+      const orgs = orgsRes.ok ? await orgsRes.json() : [];
+
+      ghSession.token = token;
+      ghSession.user = user;
+      ghSession.orgs = Array.isArray(orgs) ? orgs : [];
+      try {
+        localStorage.setItem(STORAGE_KEYS.ghToken, token);
+      } catch {}
+      clearNonCollectCatalogCache();
+      syncTopbarAuthUi();
+      return true;
+    } catch (err) {
+      if (els.cfgSaveFeedback) {
+        els.cfgSaveFeedback.textContent = `Falha ao validar GitHub (${err.message}).`;
+      }
+      return false;
+    }
+  }
+
+  function stopDeviceFlowPolling() {
+    if (ghSession.pollingTimer) {
+      clearTimeout(ghSession.pollingTimer);
+      ghSession.pollingTimer = null;
+    }
+    ghSession.activeDeviceCode = null;
+    els.cfgGhDeviceBox?.classList.add("hidden");
+  }
+
+  async function startGitHubDeviceFlow() {
+    if (!ghSession.deviceFlowSupported) {
+      await checkSfsDeviceSupport();
+    }
+
+    if (!ghSession.deviceFlowSupported) {
+      if (els.cfgGhAdvancedDetails) els.cfgGhAdvancedDetails.open = true;
+      if (els.cfgOrgStatus) {
+        els.cfgOrgStatus.textContent = "Login via Device Flow requer o Worker do SFS publicado no SOL; aqui você pode colar um Token (PAT) abaixo.";
+      }
+      els.cfgGhToken?.focus();
+      return;
+    }
+
+    const clientId = els.cfgGhClientId?.value?.trim() || "";
+    if (!clientId && !ghSession.hasDefaultClientId) {
+      if (els.cfgGhAdvancedDetails) els.cfgGhAdvancedDetails.open = true;
+      if (els.cfgOrgStatus) {
+        els.cfgOrgStatus.textContent = "Informe o Client ID do GitHub App (com Device Flow ativo) abaixo para conectar.";
+      }
+      els.cfgGhClientId?.focus();
+      return;
+    }
+
+    stopDeviceFlowPolling();
+    try {
+      const res = await fetch("/api/github/device/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(clientId ? { client_id: clientId } : {})
+      });
+      const data = await res.json();
+      if (!res.ok || !data.device_code || !data.user_code) {
+        throw new Error(data.error_description || data.error || `HTTP ${res.status}`);
+      }
+
+      ghSession.activeDeviceCode = data.device_code;
+      ghSession.activeUserCode = data.user_code;
+      ghSession.activeVerifyUrl = data.verification_uri || "https://github.com/login/device";
+
+      if (els.cfgGhUserCode) els.cfgGhUserCode.textContent = data.user_code;
+      if (els.cfgGhDeviceStatus) {
+        els.cfgGhDeviceStatus.textContent = "Aguardando autorização no GitHub...";
+      }
+      els.cfgGhDeviceBox?.classList.remove("hidden");
+
+      let intervalMs = Math.max(5, Number(data.interval || 5)) * 1000;
+      const poll = async () => {
+        if (!ghSession.activeDeviceCode) return;
+        try {
+          const tokRes = await fetch("/api/github/device/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...(clientId ? { client_id: clientId } : {}),
+              device_code: ghSession.activeDeviceCode
+            })
+          });
+          const tok = await tokRes.json();
+          if (tok.access_token) {
+            stopDeviceFlowPolling();
+            const ok = await fetchGitHubAccountAndOrgs(tok.access_token);
+            if (ok) {
+              if (!activeConfigOrg && ghSession.orgs.length) {
+                await ensureOrgSelected(ghSession.orgs[0].login, { forceApi: true });
+              } else if (activeConfigOrg) {
+                await ensureOrgSelected(activeConfigOrg, { forceApi: true });
+              } else {
+                renderConfigModal();
+              }
+            }
+            return;
+          }
+          if (tok.error === "slow_down") {
+            intervalMs += 5000;
+          } else if (tok.error === "expired_token" || tok.error === "access_denied") {
+            if (els.cfgGhDeviceStatus) {
+              els.cfgGhDeviceStatus.textContent = `Autorização cancelada ou expirada (${tok.error}).`;
+            }
+            ghSession.activeDeviceCode = null;
+            return;
+          }
+        } catch {}
+        if (ghSession.activeDeviceCode) {
+          ghSession.pollingTimer = setTimeout(poll, intervalMs);
+        }
+      };
+      ghSession.pollingTimer = setTimeout(poll, intervalMs);
+    } catch (err) {
+      if (els.cfgOrgStatus) {
+        els.cfgOrgStatus.textContent = `Erro ao iniciar login GitHub: ${err.message}`;
+      }
+    }
+  }
+
+  function renderGitHubAuthSection() {
+    if (!els.cfgGhAuthPanel) return;
+    if (ghSession.user) {
+      const avatar = ghSession.user.avatar_url
+        ? `<span class="avatar"><img src="${esc(ghSession.user.avatar_url)}" alt="" /></span>`
+        : `<span class="avatar">${esc(getInitials(ghSession.user.name || ghSession.user.login))}</span>`;
+      els.cfgGhAuthPanel.innerHTML = `
+        <div class="cfg-gh-user">
+          ${avatar}
+          <div class="cfg-gh-user-meta">
+            <strong>${esc(ghSession.user.name || ghSession.user.login)} (@${esc(ghSession.user.login)})</strong>
+            <span>Conectado · ${ghSession.orgs.length} organizações acessíveis</span>
+          </div>
+        </div>
+        <div class="cfg-item-actions">
+          <button type="button" class="icon-btn" id="btn-gh-reload-orgs">Atualizar orgs</button>
+          <button type="button" class="icon-btn" id="btn-gh-logout">Desconectar</button>
+        </div>
+      `;
+      document.getElementById("btn-gh-reload-orgs")?.addEventListener("click", async () => {
+        await fetchGitHubAccountAndOrgs();
+        renderConfigModal();
+      });
+      document.getElementById("btn-gh-logout")?.addEventListener("click", disconnectGitHubAccount);
+    } else {
+      els.cfgGhAuthPanel.innerHTML = `
+        <div class="cfg-gh-user">
+          <div class="cfg-gh-user-meta">
+            <strong>Nenhuma conta GitHub conectada</strong>
+            <span style="color:var(--ink-muted);">Conecte para listar suas orgs e repositórios privados na hora</span>
+          </div>
+        </div>
+        <button type="button" class="cta-pill active" id="btn-gh-device-start">Conectar com GitHub</button>
+      `;
+      document.getElementById("btn-gh-device-start")?.addEventListener("click", startGitHubDeviceFlow);
+    }
+
+    if (els.cfgUserOrgsWrap && els.cfgUserOrgsList) {
+      if (ghSession.user && ghSession.orgs.length) {
+        els.cfgUserOrgsWrap.classList.remove("hidden");
+        els.cfgUserOrgsList.innerHTML = ghSession.orgs
+          .map(
+            (o) => `
+          <button type="button" class="cfg-chip ${o.login.toLowerCase() === activeConfigOrg.toLowerCase() ? "active" : ""}" data-pick-user-org="${esc(o.login)}">
+            ${o.avatar_url ? `<img class="cfg-org-avatar" src="${esc(o.avatar_url)}" alt="" />` : ""}
+            <span>${esc(o.login)}</span>
+          </button>`
+          )
+          .join("");
+        els.cfgUserOrgsList.querySelectorAll("[data-pick-user-org]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            ensureOrgSelected(btn.dataset.pickUserOrg, { forceApi: true });
+          });
+        });
+      } else {
+        els.cfgUserOrgsWrap.classList.add("hidden");
+        els.cfgUserOrgsList.innerHTML = "";
+      }
+    }
+  }
+
   function slugifyId(label) {
     return (
       String(label || "")
@@ -1747,7 +2032,7 @@
       return orgCatalogCache.get(key);
     }
 
-    const token = els.cfgGhToken?.value?.trim() || "";
+    const token = getActiveGitHubToken();
     const headers = { Accept: "application/vnd.github+json" };
     if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -1918,6 +2203,7 @@
   function renderConfigModal() {
     if (!configDraft) return;
     updateFileStatusBadge();
+    renderGitHubAuthSection();
     els.cfgSaveFeedback.textContent = "";
 
     if (!activeConfigOrg) {
@@ -2296,6 +2582,7 @@
   }
 
   function closeConfigModal() {
+    stopDeviceFlowPolling();
     els.configModal.classList.add("hidden");
   }
 
@@ -2339,20 +2626,58 @@
   }
 
   function bindConfigEvents() {
+    els.btnGithubAuth?.addEventListener("click", openConfigModal);
     els.btnOpenConfig?.addEventListener("click", openConfigModal);
-    els.btnCloseConfig?.addEventListener("click", closeConfigModal);
+    els.btnCloseConfig?.addEventListener("click", () => {
+      stopDeviceFlowPolling();
+      closeConfigModal();
+    });
     els.configModal?.addEventListener("click", (e) => {
-      if (e.target === els.configModal) closeConfigModal();
+      if (e.target === els.configModal) {
+        stopDeviceFlowPolling();
+        closeConfigModal();
+      }
+    });
+
+    els.btnGhOpenVerify?.addEventListener("click", async () => {
+      if (ghSession.activeUserCode) {
+        try {
+          await navigator.clipboard.writeText(ghSession.activeUserCode);
+          if (els.cfgGhDeviceStatus) {
+            els.cfgGhDeviceStatus.textContent = `Código ${ghSession.activeUserCode} copiado! Autorize na aba aberta e aguarde...`;
+          }
+        } catch {}
+      }
+      window.open(ghSession.activeVerifyUrl || "https://github.com/login/device", "_blank", "noopener,noreferrer");
+    });
+
+    els.btnGhDeviceCancel?.addEventListener("click", stopDeviceFlowPolling);
+
+    els.cfgGhClientId?.addEventListener("input", () => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.ghClientId, els.cfgGhClientId.value.trim());
+      } catch {}
+    });
+
+    els.btnUsePat?.addEventListener("click", async () => {
+      const token = els.cfgGhToken?.value?.trim();
+      if (!token) return;
+      const ok = await fetchGitHubAccountAndOrgs(token);
+      if (ok) {
+        els.cfgGhToken.value = "";
+        if (!activeConfigOrg && ghSession.orgs.length) {
+          await ensureOrgSelected(ghSession.orgs[0].login, { forceApi: true });
+        } else if (activeConfigOrg) {
+          await ensureOrgSelected(activeConfigOrg, { forceApi: true });
+        } else {
+          renderConfigModal();
+        }
+      }
     });
 
     els.cfgOrgForm?.addEventListener("submit", (e) => {
       e.preventDefault();
-      ensureOrgSelected(els.cfgOrgUrl.value);
-    });
-
-    els.btnRefreshOrgApi?.addEventListener("click", () => {
-      const target = els.cfgOrgUrl?.value || activeConfigOrg;
-      if (target) ensureOrgSelected(target, { forceApi: true });
+      ensureOrgSelected(els.cfgOrgUrl.value, { forceApi: Boolean(getActiveGitHubToken()) });
     });
 
     els.cfgRepoSearch?.addEventListener("input", renderConfigModal);
@@ -2608,13 +2933,31 @@
 
   async function init() {
     let savedAccent = "#3B82F6";
+    let savedToken = "";
+    let savedClientId = "";
     try {
       savedAccent = localStorage.getItem(STORAGE_KEYS.accent) || "#3B82F6";
+      savedToken = localStorage.getItem(STORAGE_KEYS.ghToken) || "";
+      savedClientId = localStorage.getItem(STORAGE_KEYS.ghClientId) || "";
     } catch {}
     applyAccentColor(savedAccent, false);
+    if (els.cfgGhClientId && savedClientId) {
+      els.cfgGhClientId.value = savedClientId;
+    }
 
     configFileHandle = await loadStoredFileHandle();
     bindEvents();
+    checkSfsDeviceSupport();
+    if (savedToken) {
+      ghSession.token = savedToken;
+      fetchGitHubAccountAndOrgs(savedToken).then((ok) => {
+        if (ok && !els.configModal.classList.contains("hidden")) {
+          renderConfigModal();
+        }
+      });
+    } else {
+      syncTopbarAuthUi();
+    }
     await loadStatsSnapshot({ silent: false });
 
     // Poll every 60s for new snapshots written by the scheduled collect.py worker
