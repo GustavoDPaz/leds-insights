@@ -1,87 +1,112 @@
-# LEDS Insights (`leds-conectafapes`)
+# LEDS Insights
 
-Dashboard local em Bento Grid para visualizar estatísticas de commits, Pull Requests, code reviews e saúde dos repositórios da organização `leds-conectafapes`, destacando a participação do usuário configurado em `repos.config.json`.
+Dashboard estático em Bento Grid para visualizar estatísticas de commits, Pull Requests, code reviews e saúde dos repositórios configurados no GitHub.
 
-Os dados são coletados localmente via GitHub CLI (`gh`) e salvos em um snapshot estático (`data/stats.json`), sem expor tokens no navegador nem depender de backend em execução contínua.
+Os dados são coletados localmente ou em um worker via GitHub CLI (`gh`) pelo script `collect.py` e gravados em um snapshot estático (`data/stats.json`), sem expor tokens no navegador nem exigir servidor backend em execução contínua.
 
 ---
 
 ## Pré-requisitos
 
 - **Python 3.10+**
-- **GitHub CLI (`gh`)** instalado e autenticado com uma conta que tenha acesso aos repositórios da organização `leds-conectafapes`:
+- **GitHub CLI (`gh`)** instalado e autenticado com uma conta que tenha acesso aos repositórios configurados:
 
 ```bash
 gh auth login
 gh auth status
 ```
 
-> Certifique-se de que o login do `gh` possui permissão de leitura nos repositórios da organização (`repo` e `read:org`).
+> Certifique-se de que o login do `gh` possui permissão de leitura nos repositórios das organizações acompanhadas (`repo` e `read:org`).
 
 ---
 
-## Configuração inicial
+## Configuração inicial (pela interface ou arquivo)
 
-Copie o arquivo de exemplo `repos.config.example.json` para `repos.config.json`:
+### Pela interface web (recomendado)
+
+1. Suba o site estático (ex.: `python -m http.server 4173` ou `.\serve.ps1`) e abra `http://localhost:4173`.
+2. Clique em **Projetos & Devs** (ou no botão de configuração inicial se ainda não existir `data/stats.json`).
+3. Opcionalmente clique em **Vincular `repos.config.json`** (Chrome/Edge em `localhost`) para que as alterações feitas na UI sejam gravadas diretamente no arquivo do disco; em outros navegadores, use **Baixar JSON** / **Importar JSON**.
+4. Configure:
+   - **Organização padrão (`org`)**: usada quando um repositório é informado sem prefixo `org/repo`.
+   - **Domínios**: nome e cor dos grupos de repositórios (ex.: Backend, Frontend, Infra).
+   - **Projetos conectados**: adicione `nome-repo` ou `outra-org/nome-repo`, ligue/desligue (**Conectado** / **Desconectado**) ou remova.
+   - **Devs do time (`devs`)**: adicione logins do GitHub (e aliases opcionais de e-mail/nome de commit). Quando houver devs cadastrados, o painel permite alternar entre **Só time** e **Todos os devs**.
+5. Salve e execute `python collect.py`.
+
+### Manualmente via terminal
 
 ```bash
 cp repos.config.example.json repos.config.json
 ```
 
-No `repos.config.json` (que é ignorado pelo `.gitignore`), configure:
-
-- **`me`**: seu `login` do GitHub, `displayName`, `emails` e `names` usados nos commits locais.
-- **`domains`**: os domínios e os nomes dos repositórios que você deseja acompanhar.
-- **`botPatterns`**: padrões para identificar e filtrar bots (`dependabot`, `github-actions`, `renovate`, etc.).
+Edite `repos.config.json` (ignorado pelo `.gitignore`). Também há compatibilidade retroativa caso exista um arquivo antigo com o campo `me`.
 
 ---
 
 ## Como rodar localmente
 
-### Opção 1 — Windows PowerShell (atalho automático)
-
-Na pasta do projeto:
+### Windows PowerShell
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\serve.ps1 -Refresh
 ```
 
-- `-Refresh` executa `python .\collect.py` para coletar os dados atualizados do GitHub.
+- `-Refresh` executa `python .\collect.py` antes de subir o servidor estático.
 - Sem `-Refresh`, o script só coleta se `data\stats.json` ainda não existir.
-- O dashboard ficará disponível em `http://localhost:4173` (ou passe `-Port 8080` para outra porta).
+- Disponível em `http://localhost:4173` (ou passe `-Port 8080`).
 
-### Opção 2 — Manual (Windows, Linux ou macOS)
+### Linux / macOS / servidor estático
 
-1. Colete os dados usando o seu `gh` autenticado:
-
-   ```bash
-   python collect.py
-   ```
-
-   Isso gera o arquivo `data/stats.json` a partir dos repositórios listados em `repos.config.json`.
-
-2. Suba um servidor HTTP local (o navegador bloqueia `fetch` de JSON via `file://`):
+1. Colete os dados usando o `gh` autenticado:
 
    ```bash
-   python -m http.server 4173
+   python3 collect.py
    ```
 
-3. Abra `http://localhost:4173` no navegador.
+2. Sirva os arquivos estáticos com qualquer servidor HTTP (ou hospedagem estática/serverless):
+
+   ```bash
+   python3 -m http.server 4173
+   ```
+
+---
+
+## Agendamento automático (dias úteis, horário comercial, a cada 1h)
+
+Para atualizar `data/stats.json` automaticamente em segundo plano durante o horário de trabalho (Seg–Sex, 08h às 19h, de 1 em 1 hora):
+
+### Windows (Task Scheduler)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\schedule.ps1
+```
+
+Para remover a tarefa agendada:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\schedule.ps1 -Uninstall
+```
+
+### Linux / macOS (cron)
+
+```bash
+chmod +x ./schedule.sh
+./schedule.sh
+```
+
+Opções disponíveis: `./schedule.sh --start 8 --end 19` para personalizar o intervalo de horas ou `./schedule.sh --uninstall` para remover do `crontab`. Os logs ficam em `data/collect.log`.
+
+A interface aberta verifica `data/stats.json` a cada 60 segundos (e também possui botão manual de recarregar), atualizando automaticamente assim que uma nova coleta termina.
 
 ---
 
 ## Recursos da interface
 
+- **Seletor de dev em foco + `Apenas <dev>`**: escolha qualquer dev no botão da barra superior para exibir a foto, ranking, radar por domínio e comparativos dele no card principal, podendo alternar entre ver só o dev em foco ou toda a equipe/organização.
+- **Filtro `Só time` / `Todos os devs`**: quando há devs cadastrados em `devs`, alterna entre restringir o painel ao time selecionado ou incluir todos os contribuidores dos repositórios.
 - **Atalho `⌘K` / `Ctrl+K`**: busca rápida por repositório ou contribuidor.
-- **Filtros**: janela temporal (`30d`, `90d`, `6m`, `1a`, `Tudo`), domínio, repositório e contribuidor.
-- **Apenas \<seu usuário\>**: foca todos os gráficos e tabelas apenas nas suas entregas.
+- **Filtros**: janela temporal (`30d`, `90d`, `6m`, `1a`, `Tudo`), domínio e repositório.
 - **Bots on/off**: inclui ou oculta commits, PRs e reviews feitos por bots.
-- **Modo privacidade (ícone de olho)**: mascara visualmente nomes de colegas, títulos de PRs abertas e nomes de repositórios privados para tirar prints com segurança.
+- **Modo privacidade (ícone de olho)**: mantém visível apenas o dev atualmente em foco e mascara colegas e nomes de repositórios.
 - **Seletor de cor**: escolha uma cor de destaque pelos presets ou seletor livre na barra superior (salva no `localStorage`).
-
----
-
-## Privacidade e compartilhamento
-
-- Nenhum token ou credencial é salvo nos arquivos do projeto; toda autenticação é delegada ao seu `gh` CLI local.
-- Os arquivos `data/stats.json` e `repos.config.json` estão listados no `.gitignore` para evitar que nomes de repositórios privados, títulos de PRs, mensagens de commit ou e-mails sejam versionados.

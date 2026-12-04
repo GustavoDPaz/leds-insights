@@ -1,17 +1,19 @@
 {
-  "org": "leds-conectafapes",
-  "me": {
-    "login": "your-github-login",
-    "displayName": "Your Name",
-    "emails": [
-      "you@example.com",
-      "your-github-login@users.noreply.github.com"
-    ],
-    "names": [
-      "Your Name",
-      "your-github-login"
-    ]
-  },
+  "org": "your-github-org",
+  "devs": [
+    {
+      "login": "dev-github-login",
+      "displayName": "Dev Name",
+      "emails": [
+        "dev@example.com",
+        "dev-github-login@users.noreply.github.com"
+      ],
+      "names": [
+        "Dev Name",
+        "dev-github-login"
+      ]
+    }
+  ],
   "botPatterns": [
     "[bot]",
     "dependabot",
@@ -29,8 +31,8 @@
       "label": "Backend",
       "color": "#8b5cf6",
       "repos": [
-        "example-api-repo",
-        "example-worker-repo"
+        { "name": "example-api-repo", "enabled": true },
+        { "name": "example-worker-repo", "enabled": true }
       ]
     },
     {
@@ -38,7 +40,7 @@
       "label": "Frontend",
       "color": "#10b981",
       "repos": [
-        "example-web-repo"
+        { "name": "example-web-repo", "enabled": true }
       ]
     },
     {
@@ -46,7 +48,7 @@
       "label": "Infra & DevOps",
       "color": "#06b6d4",
       "repos": [
-        "example-infra-repo"
+        { "name": "example-infra-repo", "enabled": true }
       ]
     }
   ]

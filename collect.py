@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collects commit, Pull Request, and code review telemetry for leds-conectafapes via `gh` CLI."""
+"""Collects commit, Pull Request, and code review telemetry for configured GitHub repositories via `gh` CLI."""
 
 from __future__ import annotations
 
@@ -185,6 +185,16 @@ query($owner: String!, $name: String!, $cursor: String!) {
 }
 """
 
+USER_PROFILE_QUERY = """
+query($login: String!) {
+  user(login: $login) {
+    login
+    name
+    avatarUrl
+  }
+}
+"""
+
 
 def run_graphql(query: str, variables: dict[str, Any], retries: int = 3, timeout: int = 25) -> dict[str, Any]:
     """Execute a GitHub GraphQL query using the authenticated `gh` CLI."""
@@ -214,12 +224,97 @@ def run_graphql(query: str, variables: dict[str, Any], retries: int = 3, timeout
     raise RuntimeError(f"gh api graphql failed: {last_err}")
 
 
-def fetch_repository(owner: str, repo_name: str, domain_id: str) -> dict[str, Any]:
+def fetch_user_profile(login: str) -> dict[str, Any] | None:
+    """Fetch public GitHub profile metadata for a configured developer login."""
+    try:
+        payload = run_graphql(USER_PROFILE_QUERY, {"login": login}, retries=2, timeout=15)
+        return (payload.get("data") or {}).get("user")
+    except Exception:
+        return None
+
+
+def normalize_devs(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize configured team developers from `devs` (and legacy `me` if present)."""
+    raw_entries: list[Any] = []
+    if isinstance(config.get("devs"), list):
+        raw_entries.extend(config["devs"])
+    if isinstance(config.get("me"), dict) and config["me"].get("login"):
+        raw_entries.append(config["me"])
+
+    merged: dict[str, dict[str, Any]] = {}
+    for entry in raw_entries:
+        if isinstance(entry, str):
+            login = entry.strip()
+            display_name = login
+            emails: list[str] = []
+            names: list[str] = []
+        elif isinstance(entry, dict):
+            login = str(entry.get("login") or "").strip()
+            display_name = str(entry.get("displayName") or entry.get("name") or login).strip()
+            emails = [str(e).strip().lower() for e in entry.get("emails", []) if str(e).strip()]
+            names = [str(n).strip().lower() for n in entry.get("names", []) if str(n).strip()]
+        else:
+            continue
+
+        if not login:
+            continue
+
+        key = login.lower()
+        if key not in merged:
+            merged[key] = {
+                "login": login,
+                "displayName": display_name or login,
+                "emails": set(emails),
+                "names": set(names),
+            }
+        else:
+            merged[key]["emails"].update(emails)
+            merged[key]["names"].update(names)
+            if display_name and merged[key]["displayName"] == merged[key]["login"]:
+                merged[key]["displayName"] = display_name
+
+    return [
+        {
+            "login": info["login"],
+            "displayName": info["displayName"],
+            "emails": sorted(info["emails"]),
+            "names": sorted(info["names"]),
+        }
+        for info in merged.values()
+    ]
+
+
+def parse_repo_target(entry: str | dict[str, Any], default_org: str) -> tuple[str, str] | None:
+    """Parse a domain repo entry into `(owner, repo_name)`, returning None if disabled or invalid."""
+    if isinstance(entry, dict):
+        if entry.get("enabled") is False:
+            return None
+        raw_name = str(entry.get("name") or "").strip()
+    else:
+        raw_name = str(entry or "").strip()
+
+    if not raw_name:
+        return None
+
+    if "/" in raw_name:
+        owner, repo_name = raw_name.split("/", 1)
+    else:
+        owner, repo_name = default_org, raw_name
+
+    owner = owner.strip()
+    repo_name = repo_name.strip()
+    if not owner or not repo_name:
+        return None
+    return owner, repo_name
+
+
+def fetch_repository(owner: str, repo_name: str, domain_id: str, default_org: str) -> dict[str, Any]:
     """Fetch full commit and PR history for a single repository."""
+    canonical_name = repo_name if owner.lower() == default_org.lower() else f"{owner}/{repo_name}"
     payload = run_graphql(REPO_INITIAL_QUERY, {"owner": owner, "name": repo_name})
     repo = (payload.get("data") or {}).get("repository")
     if not repo:
-        return {"missing": True, "name": repo_name, "domainId": domain_id}
+        return {"missing": True, "name": canonical_name, "domainId": domain_id}
 
     commits: list[dict[str, Any]] = []
     default_branch = repo.get("defaultBranchRef")
@@ -268,9 +363,12 @@ def fetch_repository(owner: str, repo_name: str, domain_id: str) -> dict[str, An
         prs.extend(page_prs.get("nodes") or [])
         pr_page_info = page_prs.get("pageInfo") or {}
 
+    canonical_out = repo["name"] if owner.lower() == default_org.lower() else f"{owner}/{repo['name']}"
     return {
         "missing": False,
-        "name": repo["name"],
+        "name": canonical_out,
+        "owner": owner,
+        "repo": repo["name"],
         "domainId": domain_id,
         "description": repo.get("description") or "",
         "url": repo.get("url") or "",
@@ -296,66 +394,93 @@ def main() -> int:
     if not CONFIG_PATH.exists():
         print(
             f"Config not found: {CONFIG_PATH}\n"
-            f"Copy repos.config.example.json to repos.config.json and configure your user/repos.",
+            f"Copy repos.config.example.json to repos.config.json (or configure via UI) and run again.",
             file=sys.stderr,
         )
         return 1
 
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    owner = config["org"]
-    me_cfg = config["me"]
-    me_login = me_cfg["login"]
-    me_emails = {e.lower() for e in me_cfg.get("emails", [])}
-    me_names = {n.lower() for n in me_cfg.get("names", [])}
+    default_org = str(config.get("org") or "").strip()
+    devs_cfg = normalize_devs(config)
     bot_patterns = [p.lower() for p in config.get("botPatterns", [])]
 
-    targets: list[tuple[str, str]] = []
-    seen_repos: set[str] = set()
-    for domain in config["domains"]:
-        for repo_name in domain["repos"]:
-            if repo_name not in seen_repos:
-                seen_repos.add(repo_name)
-                targets.append((repo_name, domain["id"]))
+    targets: list[tuple[str, str, str]] = []
+    seen_repos: set[tuple[str, str]] = set()
+    for domain in config.get("domains", []):
+        domain_id = str(domain.get("id") or "").strip()
+        if not domain_id:
+            continue
+        for entry in domain.get("repos", []):
+            parsed = parse_repo_target(entry, default_org)
+            if not parsed:
+                continue
+            repo_owner, repo_name = parsed
+            dedupe_key = (repo_owner.lower(), repo_name.lower())
+            if dedupe_key not in seen_repos:
+                seen_repos.add(dedupe_key)
+                targets.append((repo_owner, repo_name, domain_id))
 
-    print(f"Collecting stats for {len(targets)} repositories in {owner}...", flush=True)
+    if not default_org and targets:
+        default_org = targets[0][0]
+
+    print(
+        f"Collecting stats for {len(targets)} enabled repositories"
+        f"{f' (default org: {default_org})' if default_org else ''}...",
+        flush=True,
+    )
     started = time.time()
 
     results: list[dict[str, Any]] = []
     warnings: list[str] = []
 
-    with ThreadPoolExecutor(max_workers=6) as executor:
-        futures = {
-            executor.submit(fetch_repository, owner, repo_name, domain_id): repo_name
-            for repo_name, domain_id in targets
-        }
-        completed = 0
-        for future in as_completed(futures):
-            repo_name = futures[future]
-            completed += 1
-            try:
-                res = future.result()
-                if res.get("missing"):
-                    warnings.append(f"Repo not found / inaccessible: {repo_name}")
-                    print(f"  [{completed}/{len(targets)}] {repo_name} (MISSING)", flush=True)
-                else:
-                    results.append(res)
-                    print(
-                        f"  [{completed}/{len(targets)}] {repo_name} ({len(res['rawCommits'])} commits, {len(res['rawPrs'])} PRs)",
-                        flush=True,
-                    )
-            except Exception as exc:
-                warnings.append(f"Failed {repo_name}: {exc}")
-                print(f"  [{completed}/{len(targets)}] {repo_name} (ERROR: {exc})", flush=True)
+    if targets:
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = {
+                executor.submit(fetch_repository, repo_owner, repo_name, domain_id, default_org): (
+                    repo_owner,
+                    repo_name,
+                )
+                for repo_owner, repo_name, domain_id in targets
+            }
+            completed = 0
+            for future in as_completed(futures):
+                repo_owner, repo_name = futures[future]
+                label = repo_name if repo_owner.lower() == default_org.lower() else f"{repo_owner}/{repo_name}"
+                completed += 1
+                try:
+                    res = future.result()
+                    if res.get("missing"):
+                        warnings.append(f"Repo not found / inaccessible: {label}")
+                        print(f"  [{completed}/{len(targets)}] {label} (MISSING)", flush=True)
+                    else:
+                        results.append(res)
+                        print(
+                            f"  [{completed}/{len(targets)}] {label} ({len(res['rawCommits'])} commits, {len(res['rawPrs'])} PRs)",
+                            flush=True,
+                        )
+                except Exception as exc:
+                    warnings.append(f"Failed {label}: {exc}")
+                    print(f"  [{completed}/{len(targets)}] {label} (ERROR: {exc})", flush=True)
 
-    users: dict[str, dict[str, Any]] = {
-        me_login: {
-            "login": me_login,
-            "name": me_cfg.get("displayName", me_login),
+    users: dict[str, dict[str, Any]] = {}
+    login_lower_map: dict[str, str] = {}
+    email_to_login: dict[str, str] = {}
+    name_to_login: dict[str, str] = {}
+
+    for dev in devs_cfg:
+        login = dev["login"]
+        users[login] = {
+            "login": login,
+            "name": dev["displayName"] or login,
             "avatarUrl": None,
             "isBot": False,
-            "isMe": True,
+            "isTeam": True,
         }
-    }
+        login_lower_map[login.lower()] = login
+        for email in dev["emails"]:
+            email_to_login[email] = login
+        for name in dev["names"]:
+            name_to_login[name] = login
 
     def is_bot_identity(login: str | None, name: str | None, typename: str | None) -> bool:
         if typename == "Bot":
@@ -374,14 +499,15 @@ def main() -> int:
         norm_name = (name or "").strip().lower()
         norm_login = (login or "").strip()
 
-        if (
-            norm_login.lower() == me_login.lower()
-            or norm_email in me_emails
-            or norm_name in me_names
-        ):
-            if avatar_url and not users[me_login]["avatarUrl"]:
-                users[me_login]["avatarUrl"] = avatar_url
-            return me_login
+        matched_login = (
+            login_lower_map.get(norm_login.lower())
+            or email_to_login.get(norm_email)
+            or name_to_login.get(norm_name)
+        )
+        if matched_login:
+            if avatar_url and not users[matched_login]["avatarUrl"]:
+                users[matched_login]["avatarUrl"] = avatar_url
+            return matched_login
 
         bot = is_bot_identity(norm_login, name, typename)
         if norm_login:
@@ -399,7 +525,7 @@ def main() -> int:
                 "name": name or norm_login or key,
                 "avatarUrl": avatar_url,
                 "isBot": bot,
-                "isMe": False,
+                "isTeam": False,
             }
         else:
             if avatar_url and not users[key]["avatarUrl"]:
@@ -488,13 +614,27 @@ def main() -> int:
         res["prCount"] = len(raw_prs)
         repos_out.append(res)
 
+    # Ensure configured team devs without commits/PRs still have avatar & name populated
+    missing_avatars = [d["login"] for d in devs_cfg if not users[d["login"]].get("avatarUrl")]
+    if missing_avatars:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            profile_futures = {executor.submit(fetch_user_profile, login): login for login in missing_avatars}
+            for future in as_completed(profile_futures):
+                login = profile_futures[future]
+                profile = future.result()
+                if profile:
+                    if profile.get("avatarUrl"):
+                        users[login]["avatarUrl"] = profile["avatarUrl"]
+                    if profile.get("name") and users[login]["name"] == login:
+                        users[login]["name"] = profile["name"]
+
     output = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
-        "org": owner,
-        "me": me_login,
+        "org": default_org,
+        "teamLogins": [d["login"] for d in devs_cfg],
         "domains": [
             {"id": d["id"], "label": d["label"], "color": d["color"]}
-            for d in config["domains"]
+            for d in config.get("domains", [])
         ],
         "users": users,
         "repos": repos_out,

@@ -1,12 +1,32 @@
 (() => {
   "use strict";
 
+  const STORAGE_KEYS = {
+    accent: "leds_insights_accent",
+    focusUser: "leds_insights_focus_user",
+    configDraft: "leds_insights_config_draft"
+  };
+
+  const DEFAULT_BOT_PATTERNS = [
+    "[bot]",
+    "dependabot",
+    "github-actions",
+    "renovate",
+    "semantic-release",
+    "sonarcloud",
+    "codecov",
+    "snyk-bot",
+    "allcontributors"
+  ];
+
   const state = {
     data: null,
     period: "all",
     domain: "all",
     repo: "all",
-    user: "all",
+    focusUser: null,
+    focusOnly: false,
+    teamOnly: true,
     includeBots: false,
     privacyMode: false,
     heatmapMode: "org",
@@ -23,12 +43,18 @@
     domainFilters: document.getElementById("domain-filters"),
     repoFilter: document.getElementById("repo-filter"),
     userFilter: document.getElementById("user-filter"),
-    toggleMe: document.getElementById("toggle-me"),
+    focusAvatarMini: document.getElementById("focus-avatar-mini"),
+    focusUserSelect: document.getElementById("focus-user-select"),
+    toggleFocusOnly: document.getElementById("toggle-focus-only"),
+    toggleTeam: document.getElementById("toggle-team"),
+    teamLabel: document.getElementById("team-label"),
     accentPicker: document.getElementById("accent-picker"),
     accentCustomInput: document.getElementById("accent-custom-input"),
     toggleBots: document.getElementById("toggle-bots"),
     botsLabel: document.getElementById("bots-label"),
     togglePrivacy: document.getElementById("toggle-privacy"),
+    btnReloadData: document.getElementById("btn-reload-data"),
+    btnOpenConfig: document.getElementById("btn-open-config"),
     heatmapMode: document.getElementById("heatmap-mode"),
     velocityMetricMode: document.getElementById("velocity-metric-mode"),
     tooltip: document.getElementById("tooltip"),
@@ -59,7 +85,33 @@
     leaderboardList: document.getElementById("leaderboard-list"),
     repoCountBadge: document.getElementById("repo-count-badge"),
     langBreakdown: document.getElementById("lang-breakdown"),
-    repoTableWrap: document.getElementById("repo-table-wrap")
+    repoTableWrap: document.getElementById("repo-table-wrap"),
+
+    configModal: document.getElementById("config-modal"),
+    btnCloseConfig: document.getElementById("btn-close-config"),
+    cfgFileStatus: document.getElementById("cfg-file-status"),
+    btnLinkConfig: document.getElementById("btn-link-config"),
+    cfgImportInput: document.getElementById("cfg-import-input"),
+    btnExportConfig: document.getElementById("btn-export-config"),
+    cfgOrgInput: document.getElementById("cfg-org-input"),
+    cfgDomainsList: document.getElementById("cfg-domains-list"),
+    cfgAddDomainForm: document.getElementById("cfg-add-domain-form"),
+    cfgDomainLabel: document.getElementById("cfg-domain-label"),
+    cfgDomainColor: document.getElementById("cfg-domain-color"),
+    cfgReposList: document.getElementById("cfg-repos-list"),
+    cfgAddRepoForm: document.getElementById("cfg-add-repo-form"),
+    cfgRepoName: document.getElementById("cfg-repo-name"),
+    cfgRepoDomain: document.getElementById("cfg-repo-domain"),
+    cfgDevsList: document.getElementById("cfg-devs-list"),
+    cfgAddDevForm: document.getElementById("cfg-add-dev-form"),
+    cfgDevLogin: document.getElementById("cfg-dev-login"),
+    cfgDevName: document.getElementById("cfg-dev-name"),
+    cfgDevEmails: document.getElementById("cfg-dev-emails"),
+    cfgDevNames: document.getElementById("cfg-dev-names"),
+    cfgCollectCmd: document.getElementById("cfg-collect-cmd"),
+    btnCopyCollectCmd: document.getElementById("btn-copy-collect-cmd"),
+    cfgSaveFeedback: document.getElementById("cfg-save-feedback"),
+    btnSaveConfig: document.getElementById("btn-save-config")
   };
 
   const esc = (str) =>
@@ -134,9 +186,32 @@
     }
     if (persist) {
       try {
-        localStorage.setItem("leds_insights_accent", valid);
+        localStorage.setItem(STORAGE_KEYS.accent, valid);
       } catch {}
     }
+  }
+
+  function getTeamLogins(data) {
+    if (!data) return [];
+    if (Array.isArray(data.teamLogins)) return data.teamLogins;
+    return Object.keys(data.users || {}).filter((k) => data.users[k]?.isTeam);
+  }
+
+  function isTeamUser(data, key) {
+    const u = data?.users?.[key];
+    if (u?.isTeam) return true;
+    const logins = getTeamLogins(data);
+    return logins.includes(key);
+  }
+
+  function getInitials(label) {
+    const clean = String(label || "").trim();
+    if (!clean) return "DEV";
+    const parts = clean.split(/[\s._-]+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return clean.slice(0, 2).toUpperCase();
   }
 
   function buildPrivacyMaps(data) {
@@ -149,7 +224,7 @@
       .sort()
       .forEach((key) => {
         const u = data.users[key];
-        if (u.isMe || u.isBot) {
+        if (u.isBot) {
           userAliases[key] = u.login;
         } else {
           userAliases[key] = `Dev #${String(devIdx++).padStart(2, "0")}`;
@@ -164,13 +239,26 @@
     return { userAliases, repoAliases };
   }
 
+  function isFocusedKey(key) {
+    return Boolean(state.focusUser && key === state.focusUser);
+  }
+
   function displayUser(key) {
-    const u = state.data.users[key];
+    const u = state.data?.users?.[key];
     if (!u) return key || "desconhecido";
-    if (state.privacyMode && !u.isMe && !u.isBot) {
+    if (state.privacyMode && !isFocusedKey(key) && !u.isBot) {
       return privacyMaps.userAliases[key] || "Dev";
     }
     return u.login || u.name || key;
+  }
+
+  function displayUserFull(key) {
+    const u = state.data?.users?.[key];
+    if (!u) return key || "desconhecido";
+    if (state.privacyMode && !isFocusedKey(key) && !u.isBot) {
+      return privacyMaps.userAliases[key] || "Dev";
+    }
+    return u.name || u.login || key;
   }
 
   function displayRepo(name) {
@@ -181,9 +269,109 @@
   }
 
   function isUserAllowed(key) {
-    const u = state.data.users[key];
-    if (!state.includeBots && u?.isBot) return false;
+    const u = state.data?.users?.[key];
+    if (u?.isBot) return state.includeBots;
+    const teamLogins = getTeamLogins(state.data);
+    if (teamLogins.length > 0 && state.teamOnly) {
+      return isTeamUser(state.data, key);
+    }
     return true;
+  }
+
+  function getSortedAllowedUsers() {
+    if (!state.data) return [];
+    const commitCounts = {};
+    (state.data.commits || []).forEach((c) => {
+      if (isUserAllowed(c.a)) commitCounts[c.a] = (commitCounts[c.a] || 0) + 1;
+    });
+    return Object.keys(state.data.users || {})
+      .filter((k) => isUserAllowed(k))
+      .sort((a, b) => (commitCounts[b] || 0) - (commitCounts[a] || 0) || a.localeCompare(b));
+  }
+
+  function resolveFocusUser(preferredKey = null) {
+    const allowed = getSortedAllowedUsers();
+    const humanAllowed = allowed.filter((k) => !state.data?.users?.[k]?.isBot);
+    const pool = humanAllowed.length ? humanAllowed : allowed;
+    if (!pool.length) {
+      state.focusUser = null;
+      state.focusOnly = false;
+      return;
+    }
+    if (preferredKey && pool.includes(preferredKey)) {
+      state.focusUser = preferredKey;
+      return;
+    }
+    if (state.focusUser && pool.includes(state.focusUser)) {
+      return;
+    }
+    let saved = null;
+    try {
+      saved = localStorage.getItem(STORAGE_KEYS.focusUser);
+    } catch {}
+    if (saved && pool.includes(saved)) {
+      state.focusUser = saved;
+      return;
+    }
+    if (state.data?.me && pool.includes(state.data.me)) {
+      state.focusUser = state.data.me;
+      return;
+    }
+    state.focusUser = pool[0];
+  }
+
+  function setFocusUser(key, persist = true) {
+    state.focusUser = key || null;
+    if (persist && key) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.focusUser, key);
+      } catch {}
+    }
+    if (state.data) populateUserSelect();
+    syncFocusUi();
+  }
+
+  function syncFocusUi() {
+    const focusKey = state.focusUser;
+    const u = focusKey ? state.data?.users?.[focusKey] : null;
+    const label = focusKey ? displayUser(focusKey) : "Sem dev";
+
+    if (els.focusAvatarMini) {
+      if (u?.avatarUrl) {
+        els.focusAvatarMini.innerHTML = `<img src="${esc(u.avatarUrl)}" alt="${esc(label)}" />`;
+      } else {
+        els.focusAvatarMini.textContent = focusKey ? getInitials(displayUserFull(focusKey)) : "?";
+      }
+    }
+
+    if (els.focusUserSelect && focusKey) {
+      els.focusUserSelect.value = focusKey;
+    }
+
+    if (els.toggleFocusOnly) {
+      els.toggleFocusOnly.textContent = focusKey ? `Apenas ${label}` : "Apenas em foco";
+      els.toggleFocusOnly.classList.toggle("active", Boolean(focusKey && state.focusOnly));
+      els.toggleFocusOnly.disabled = !focusKey;
+    }
+
+    if (els.userFilter) {
+      els.userFilter.value = state.focusOnly && focusKey ? focusKey : "all";
+    }
+
+    const hmMeBtn = els.heatmapMode?.querySelector('button[data-mode="me"]');
+    if (hmMeBtn) {
+      hmMeBtn.textContent = focusKey ? label : "Dev em foco";
+    }
+
+    if (els.toggleTeam && state.data) {
+      const teamLogins = getTeamLogins(state.data);
+      const hasTeam = teamLogins.length > 0;
+      els.toggleTeam.classList.toggle("hidden", !hasTeam);
+      els.toggleTeam.classList.toggle("active", hasTeam && state.teamOnly);
+      if (els.teamLabel) {
+        els.teamLabel.textContent = state.teamOnly ? `Só time (${teamLogins.length})` : "Todos os devs";
+      }
+    }
   }
 
   function showTooltip(e, title, rows) {
@@ -242,7 +430,7 @@
       });
     });
 
-    const matchesUser = (key) => state.user === "all" || key === state.user;
+    const matchesUser = (key) => !state.focusOnly || !state.focusUser || key === state.focusUser;
     const viewCommits = orgCommits.filter((c) => matchesUser(c.a));
     const viewPrs = orgPrs.filter((p) => matchesUser(p.a));
     const viewReviews = orgReviews.filter((rev) => matchesUser(rev.a));
@@ -302,6 +490,7 @@
 
     populateRepoSelect();
     populateUserSelect();
+    syncFocusUi();
   }
 
   function populateRepoSelect() {
@@ -321,32 +510,54 @@
   }
 
   function populateUserSelect() {
-    const commitCounts = {};
-    state.data.commits.forEach((c) => {
-      if (isUserAllowed(c.a)) commitCounts[c.a] = (commitCounts[c.a] || 0) + 1;
-    });
-    const keys = Object.keys(state.data.users)
-      .filter((k) => isUserAllowed(k))
-      .sort((a, b) => (commitCounts[b] || 0) - (commitCounts[a] || 0));
+    const keys = getSortedAllowedUsers();
 
-    const options = [`<option value="all">Todos os devs (${keys.length})</option>`];
+    const filterOptions = [`<option value="all">Todos os devs (${keys.length})</option>`];
+    const focusOptions = [];
+
     keys.forEach((k) => {
-      const tag = state.data.users[k].isMe ? " (você)" : "";
-      options.push(
-        `<option value="${esc(k)}" ${state.user === k ? "selected" : ""}>${esc(
-          displayUser(k)
-        )}${tag}</option>`
+      const focused = isFocusedKey(k);
+      const label = displayUser(k);
+      filterOptions.push(
+        `<option value="${esc(k)}" ${state.focusOnly && focused ? "selected" : ""}>${esc(label)}${
+          focused ? " (em foco)" : ""
+        }</option>`
       );
+      if (!state.data.users[k]?.isBot || focused) {
+        focusOptions.push(
+          `<option value="${esc(k)}" ${focused ? "selected" : ""}>${esc(label)}</option>`
+        );
+      }
     });
-    els.userFilter.innerHTML = options.join("");
+
+    if (!focusOptions.length) {
+      focusOptions.push(`<option value="">Sem devs no escopo</option>`);
+    }
+
+    els.userFilter.innerHTML = filterOptions.join("");
+    if (els.focusUserSelect) {
+      els.focusUserSelect.innerHTML = focusOptions.join("");
+    }
   }
 
-  /* Card 1: Me vs Org + Concentric Orbital Radar */
+  /* Card 1: Focus Dev vs Org + Concentric Orbital Radar */
   function renderMeCard(ctx) {
-    const meKey = ctx.d.me;
-    const meCommits = ctx.orgCommits.filter((c) => c.a === meKey);
-    const mePrs = ctx.orgPrs.filter((p) => p.a === meKey);
-    const meReviews = ctx.orgReviews.filter((r) => r.a === meKey);
+    const focusKey = state.focusUser;
+    if (!focusKey || !ctx.d.users[focusKey]) {
+      els.meHeading.textContent = "Perfil em foco";
+      els.meRankBadge.textContent = "Sem dev";
+      els.meTripleMetrics.innerHTML = `
+        <div class="metric-col"><span class="m-label">Commits</span><span class="m-val">0</span><span class="m-sub">—</span></div>
+        <div class="metric-col"><span class="m-label">Pull requests</span><span class="m-val">0</span><span class="m-sub">—</span></div>
+        <div class="metric-col"><span class="m-label">Reviews</span><span class="m-val">0</span><span class="m-sub">—</span></div>
+      `;
+      els.meOrbitalStage.innerHTML = `<div class="orbital-hub">?</div>`;
+      return;
+    }
+
+    const meCommits = ctx.orgCommits.filter((c) => c.a === focusKey);
+    const mePrs = ctx.orgPrs.filter((p) => p.a === focusKey);
+    const meReviews = ctx.orgReviews.filter((r) => r.a === focusKey);
 
     const totalCommits = ctx.orgCommits.length;
     const totalPrs = ctx.orgPrs.length;
@@ -361,31 +572,32 @@
       byUser[c.a] = (byUser[c.a] || 0) + 1;
     });
     const ranked = Object.entries(byUser).sort((a, b) => b[1] - a[1]);
-    const rankIdx = ranked.findIndex(([k]) => k === meKey);
+    const rankIdx = ranked.findIndex(([k]) => k === focusKey);
 
-    els.meHeading.textContent = ctx.d.users[meKey]?.name || meKey;
+    const focusFullName = displayUserFull(focusKey);
+    els.meHeading.textContent = focusFullName;
     els.meRankBadge.textContent =
       rankIdx >= 0 ? `#${rankIdx + 1} de ${ranked.length}` : "Sem commits";
 
+    const scopeNoun = getTeamLogins(ctx.d).length > 0 && state.teamOnly ? "do time" : "da org";
     els.meTripleMetrics.innerHTML = `
       <div class="metric-col">
         <span class="m-label">Commits</span>
         <span class="m-val c-accent">${fmtNum(meCommits.length)}</span>
-        <span class="m-sub">${commitShare}% da org</span>
+        <span class="m-sub">${commitShare}% ${scopeNoun}</span>
       </div>
       <div class="metric-col">
         <span class="m-label">Pull requests</span>
         <span class="m-val c-emerald">${fmtNum(mePrs.length)}</span>
-        <span class="m-sub">${prShare}% da org</span>
+        <span class="m-sub">${prShare}% ${scopeNoun}</span>
       </div>
       <div class="metric-col">
         <span class="m-label">Reviews</span>
         <span class="m-val">${fmtNum(meReviews.length)}</span>
-        <span class="m-sub">${revShare}% da org</span>
+        <span class="m-sub">${revShare}% ${scopeNoun}</span>
       </div>
     `;
 
-    // Domain counts for configured user to place on concentric orbital radar
     const domTally = {};
     ctx.d.domains.forEach((dom) => {
       domTally[dom.id] = {
@@ -407,7 +619,6 @@
       .sort((a, b) => b[1].count - a[1].count)
       .slice(0, 4);
 
-    // Coordinates (percentages) on the half-dome orbital arcs
     const slots = [
       { left: 22, top: 64 },
       { left: 37, top: 30 },
@@ -428,7 +639,8 @@
       })
       .join("");
 
-    const meAvatar = ctx.d.users[meKey]?.avatarUrl;
+    const focusAvatar = ctx.d.users[focusKey]?.avatarUrl;
+    const initials = getInitials(focusFullName);
     els.meOrbitalStage.innerHTML = `
       <svg viewBox="0 0 360 174" preserveAspectRatio="none" aria-hidden="true">
         <circle cx="180" cy="176" r="56" fill="none" stroke="rgba(255,255,255,0.08)" />
@@ -436,8 +648,8 @@
         <circle cx="180" cy="176" r="136" fill="none" stroke="rgba(255,255,255,0.045)" />
       </svg>
       ${pillsHtml}
-      <div class="orbital-hub" title="${esc(meKey)}">${
-        meAvatar ? `<img src="${esc(meAvatar)}" alt="${esc(meKey)}" />` : "GP"
+      <div class="orbital-hub" title="${esc(displayUser(focusKey))}">${
+        focusAvatar ? `<img src="${esc(focusAvatar)}" alt="${esc(displayUser(focusKey))}" />` : esc(initials)
       }</div>
     `;
   }
@@ -533,13 +745,14 @@
     const orgByDay = new Array(7).fill(0);
     const meByDay = new Array(7).fill(0);
     const byHour = new Array(24).fill(0);
-    const meKey = ctx.d.me;
+    const focusKey = state.focusUser;
+    const focusLabel = focusKey ? displayUser(focusKey) : "Em foco";
 
     ctx.viewCommits.forEach((c) => {
       if (!c.dt) return;
       const dt = new Date(c.dt);
       orgByDay[dt.getDay()]++;
-      if (c.a === meKey) meByDay[dt.getDay()]++;
+      if (focusKey && c.a === focusKey) meByDay[dt.getDay()]++;
       byHour[dt.getHours()]++;
     });
 
@@ -575,7 +788,7 @@
       <div class="capsule-legend">
         <div class="capsule-legend-dots">
           <span class="dot-swatch"><i style="background:rgba(255,255,255,0.25)"></i>Equipe</span>
-          <span class="dot-swatch"><i style="background:var(--accent)"></i>${esc(meKey)}</span>
+          <span class="dot-swatch"><i style="background:var(--accent)"></i>${esc(focusLabel)}</span>
         </div>
         <span style="font-family:var(--font-mono);font-size:11px;">Pico ${String(peakHour).padStart(2, "0")}h</span>
       </div>
@@ -584,10 +797,9 @@
     els.rhythmChart.querySelectorAll(".capsule-col").forEach((col) => {
       const i = Number(col.dataset.day);
       col.addEventListener("mousemove", (e) => {
-        showTooltip(e, days[i], [
-          `Total escopo: ${fmtNum(orgByDay[i])} commits`,
-          `${meKey}: ${fmtNum(meByDay[i])} commits`
-        ]);
+        const rows = [`Total escopo: ${fmtNum(orgByDay[i])} commits`];
+        if (focusKey) rows.push(`${focusLabel}: ${fmtNum(meByDay[i])} commits`);
+        showTooltip(e, days[i], rows);
       });
       col.addEventListener("mouseleave", hideTooltip);
     });
@@ -596,13 +808,13 @@
   /* Card 4: Bezier Flow Ribbons (Domain -> Top Repos) matching Sankey card in Image 1 */
   function renderDomainFlow(ctx) {
     const commits = ctx.viewCommits;
-    const prs = ctx.viewPrs;
-    const meKey = ctx.d.me;
+    const focusKey = state.focusUser;
+    const focusLabel = focusKey ? displayUser(focusKey) : "Em foco";
 
-    const myTotal = commits.filter((c) => c.a === meKey).length;
+    const myTotal = focusKey ? commits.filter((c) => c.a === focusKey).length : 0;
     els.flowHeadlineStats.innerHTML = `
       <div><span>Commits</span><strong>${fmtNum(commits.length)}</strong></div>
-      <div><span>${esc(meKey)}</span><strong>${fmtNum(myTotal)}</strong></div>
+      <div><span>${esc(focusLabel)}</span><strong>${fmtNum(myTotal)}</strong></div>
     `;
 
     if (!commits.length) {
@@ -739,7 +951,8 @@
   function renderVelocityChart(ctx) {
     const isPrMode = state.velocityMode === "prs";
     const items = isPrMode ? ctx.viewPrs.filter((p) => p.st === "MERGED" && p.mAt) : ctx.viewCommits;
-    const meKey = ctx.d.me;
+    const focusKey = state.focusUser;
+    const focusLabel = focusKey ? displayUser(focusKey) : "Em foco";
 
     if (!items.length) {
       els.velocityChart.innerHTML = `<div style="padding:70px 0;text-align:center;color:var(--ink-muted);">Sem atividade no filtro selecionado.</div>`;
@@ -768,7 +981,7 @@
       if (!dt) return;
       const b = ensure(bucketKey(dt));
       b.org++;
-      if (item.a === meKey) b.me++;
+      if (focusKey && item.a === focusKey) b.me++;
     });
 
     const series = Array.from(buckets.values()).sort((a, b) => a.key.localeCompare(b.key)).slice(-20);
@@ -849,18 +1062,17 @@
     els.velocityChart.querySelectorAll(".spline-hit").forEach((rect) => {
       const s = series[Number(rect.dataset.idx)];
       rect.addEventListener("mousemove", (e) => {
-        showTooltip(e, useMonthly ? `Mês ${s.key}` : `Semana ${s.key}`, [
-          `${isPrMode ? "PRs mergeadas" : "Commits"}: ${fmtNum(s.org)}`,
-          `${meKey}: ${fmtNum(s.me)}`
-        ]);
+        const rows = [`${isPrMode ? "PRs mergeadas" : "Commits"}: ${fmtNum(s.org)}`];
+        if (focusKey) rows.push(`${focusLabel}: ${fmtNum(s.me)}`);
+        showTooltip(e, useMonthly ? `Mês ${s.key}` : `Semana ${s.key}`, rows);
       });
       rect.addEventListener("mouseleave", hideTooltip);
     });
   }
 
   function renderHeatmap(ctx) {
-    const meKey = ctx.d.me;
-    const onlyMe = state.heatmapMode === "me";
+    const focusKey = state.focusUser;
+    const onlyFocus = state.heatmapMode === "me" && Boolean(focusKey);
     const daily = new Map();
 
     const bump = (iso, field) => {
@@ -872,9 +1084,9 @@
       row.total++;
     };
 
-    const baseCommits = onlyMe ? ctx.orgCommits.filter((c) => c.a === meKey) : ctx.viewCommits;
-    const basePrs = onlyMe ? ctx.orgPrs.filter((p) => p.a === meKey) : ctx.viewPrs;
-    const baseReviews = onlyMe ? ctx.orgReviews.filter((r) => r.a === meKey) : ctx.viewReviews;
+    const baseCommits = onlyFocus ? ctx.orgCommits.filter((c) => c.a === focusKey) : ctx.viewCommits;
+    const basePrs = onlyFocus ? ctx.orgPrs.filter((p) => p.a === focusKey) : ctx.viewPrs;
+    const baseReviews = onlyFocus ? ctx.orgReviews.filter((r) => r.a === focusKey) : ctx.viewReviews;
 
     baseCommits.forEach((c) => bump(c.dt, "commits"));
     basePrs.forEach((p) => bump(p.cAt, "prs"));
@@ -1080,11 +1292,11 @@
           topReviewers.length
             ? topReviewers
                 .map(([key, count]) => {
-                  const isMe = state.data.users[key]?.isMe;
+                  const isFocused = isFocusedKey(key);
                   return `
                   <div class="bucket-row" style="grid-template-columns: 118px 1fr 42px;">
-                    <span class="bucket-label" style="${isMe ? "color:var(--ink);font-weight:600;" : ""}">${esc(displayUser(key))}</span>
-                    <div class="bucket-track"><div class="bucket-fill ${isMe ? "bucket-fill-bright" : ""}" style="width:${((count / maxRev) * 100).toFixed(1)}%"></div></div>
+                    <span class="bucket-label" style="${isFocused ? "color:var(--ink);font-weight:600;" : ""}">${esc(displayUser(key))}</span>
+                    <div class="bucket-track"><div class="bucket-fill ${isFocused ? "bucket-fill-bright" : ""}" style="width:${((count / maxRev) * 100).toFixed(1)}%"></div></div>
                     <span class="bucket-val">${count}</span>
                   </div>`;
                 })
@@ -1111,6 +1323,13 @@
     });
     ctx.orgPrs.forEach((p) => ensure(p.a).prs++);
     ctx.orgReviews.forEach((r) => ensure(r.a).reviews++);
+
+    // Ensure team members with 0 activity still appear in the leaderboard when team mode is active
+    if (getTeamLogins(ctx.d).length > 0 && state.teamOnly) {
+      getTeamLogins(ctx.d).forEach((login) => {
+        if (ctx.d.users[login]) ensure(login);
+      });
+    }
 
     const q = state.searchQuery.trim().toLowerCase();
     const rows = Array.from(board.values())
@@ -1140,18 +1359,18 @@
           ${rows
             .map((row, idx) => {
               const u = ctx.d.users[row.key];
-              const isMe = Boolean(u?.isMe);
+              const isFocused = isFocusedKey(row.key);
               const name = displayUser(row.key);
-              const initials = name.slice(0, 2).toUpperCase();
-              const showImg = u?.avatarUrl && (!state.privacyMode || isMe);
-              const activeCls = state.user === row.key || (isMe && state.user === "all") ? "is-me" : "";
+              const initials = getInitials(displayUserFull(row.key));
+              const showImg = u?.avatarUrl && (!state.privacyMode || isFocused);
+              const activeCls = isFocused ? "is-me" : "";
               return `
               <tr class="clickable ${activeCls}" data-user="${esc(row.key)}">
                 <td>${idx + 1}</td>
                 <td>
                   <div class="user-cell">
                     <span class="avatar">${showImg ? `<img src="${esc(u.avatarUrl)}" alt="" loading="lazy"/>` : esc(initials)}</span>
-                    <span>${esc(name)}${isMe ? " (você)" : ""}</span>
+                    <span>${esc(name)}${isFocused ? " (em foco)" : ""}</span>
                   </div>
                 </td>
                 <td class="num">${fmtNum(row.commits)}</td>
@@ -1168,9 +1387,13 @@
     els.leaderboardList.querySelectorAll("tr[data-user]").forEach((tr) => {
       tr.addEventListener("click", () => {
         const key = tr.dataset.user;
-        state.user = state.user === key ? "all" : key;
-        els.userFilter.value = state.user;
-        els.toggleMe.classList.toggle("active", state.user === state.data.me);
+        if (state.focusOnly && state.focusUser === key) {
+          state.focusOnly = false;
+        } else {
+          setFocusUser(key);
+          state.focusOnly = true;
+        }
+        syncFocusUi();
         renderAll();
       });
     });
@@ -1224,18 +1447,18 @@
       </div>`
       : "";
 
-    const meKey = ctx.d.me;
+    const focusKey = state.focusUser;
     const anchor = ctx.d.generatedAt ? new Date(ctx.d.generatedAt) : new Date();
     const statsByRepo = {};
     ctx.scopedRepos.forEach((r) => {
-      statsByRepo[r.name] = { repo: r, commits: 0, meCommits: 0, prs: 0, bins: [0, 0, 0, 0, 0, 0] };
+      statsByRepo[r.name] = { repo: r, commits: 0, focusCommits: 0, prs: 0, bins: [0, 0, 0, 0, 0, 0] };
     });
 
     ctx.viewCommits.forEach((c) => {
       const entry = statsByRepo[c.r];
       if (!entry) return;
       entry.commits++;
-      if (c.a === meKey) entry.meCommits++;
+      if (focusKey && c.a === focusKey) entry.focusCommits++;
       if (c.dt) {
         const ageDays = Math.max(0, (anchor - new Date(c.dt)) / 86_400_000);
         const binIdx = Math.max(0, Math.min(5, 5 - Math.floor(ageDays / 30)));
@@ -1269,15 +1492,15 @@
             <th>Ritmo</th>
             <th class="num">Commits</th>
             <th class="num">PRs</th>
-            <th class="num">Sua %</th>
+            <th class="num">Foco %</th>
             <th class="num">Push</th>
           </tr>
         </thead>
         <tbody>
           ${rows
-            .map(({ repo, commits, meCommits, prs, bins }) => {
+            .map(({ repo, commits, focusCommits, prs, bins }) => {
               const dom = ctx.domainMap.get(repo.domainId);
-              const myPct = commits ? ((meCommits / commits) * 100).toFixed(0) : "0";
+              const focusPct = commits ? ((focusCommits / commits) * 100).toFixed(0) : "0";
               const isSelected = state.repo === repo.name;
               return `
               <tr class="clickable ${isSelected ? "is-me" : ""}" data-repo="${esc(repo.name)}">
@@ -1293,7 +1516,7 @@
                 <td>${renderSparklineSvg(bins)}</td>
                 <td class="num">${fmtNum(commits)}</td>
                 <td class="num">${fmtNum(prs)}</td>
-                <td class="num ${meCommits > 0 ? "c-accent" : ""}" style="${meCommits === 0 ? "color:var(--ink-muted);" : ""}">${myPct}%</td>
+                <td class="num ${focusCommits > 0 ? "c-accent" : ""}" style="${focusCommits === 0 ? "color:var(--ink-muted);" : ""}">${focusPct}%</td>
                 <td class="num">${fmtDateShort(repo.pushedAt)}</td>
               </tr>`;
             })
@@ -1319,6 +1542,7 @@
       b.classList.toggle("active", b.dataset.domain === state.domain);
     });
 
+    syncFocusUi();
     const ctx = computeContext();
     renderMeCard(ctx);
     renderOrgSummary(ctx);
@@ -1332,16 +1556,502 @@
     renderRepos(ctx);
   }
 
+  /* =========================================================================
+   * Workspace Config Editor (repos.config.json via File System Access / JSON)
+   * ========================================================================= */
+  let configDraft = null;
+  let configFileHandle = null;
+
+  function slugifyId(label) {
+    return (
+      String(label || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || `domain-${Date.now()}`
+    );
+  }
+
+  function normalizeConfigObject(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const domains = Array.isArray(src.domains)
+      ? src.domains.map((dom) => ({
+          id: String(dom.id || slugifyId(dom.label)).trim(),
+          label: String(dom.label || dom.id || "Domínio").trim(),
+          color: /^#[0-9a-fA-F]{6}$/.test(dom.color || "") ? dom.color : "#3B82F6",
+          repos: Array.isArray(dom.repos)
+            ? dom.repos
+                .map((r) => {
+                  if (typeof r === "string") return { name: r.trim(), enabled: true };
+                  if (r && typeof r === "object") {
+                    return { name: String(r.name || "").trim(), enabled: r.enabled !== false };
+                  }
+                  return null;
+                })
+                .filter((r) => r && r.name)
+            : []
+        }))
+      : [];
+
+    const rawDevs = [];
+    if (Array.isArray(src.devs)) rawDevs.push(...src.devs);
+    if (src.me && typeof src.me === "object" && src.me.login) rawDevs.push(src.me);
+
+    const seenDevs = new Set();
+    const devs = [];
+    rawDevs.forEach((d) => {
+      const login = typeof d === "string" ? d.trim() : String(d?.login || "").trim();
+      if (!login || seenDevs.has(login.toLowerCase())) return;
+      seenDevs.add(login.toLowerCase());
+      devs.push({
+        login,
+        displayName: String(d?.displayName || d?.name || login).trim(),
+        emails: Array.isArray(d?.emails) ? d.emails.map((x) => String(x).trim()).filter(Boolean) : [],
+        names: Array.isArray(d?.names) ? d.names.map((x) => String(x).trim()).filter(Boolean) : []
+      });
+    });
+
+    return {
+      org: String(src.org || "").trim(),
+      devs,
+      botPatterns: Array.isArray(src.botPatterns) && src.botPatterns.length ? src.botPatterns : [...DEFAULT_BOT_PATTERNS],
+      domains
+    };
+  }
+
+  function openHandleDb() {
+    return new Promise((resolve, reject) => {
+      if (!("indexedDB" in window)) return reject(new Error("IndexedDB unavailable"));
+      const req = indexedDB.open("leds_insights_db", 1);
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore("handles");
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function saveStoredFileHandle(handle) {
+    try {
+      const db = await openHandleDb();
+      const tx = db.transaction("handles", "readwrite");
+      tx.objectStore("handles").put(handle, "repos_config");
+    } catch {}
+  }
+
+  async function loadStoredFileHandle() {
+    try {
+      const db = await openHandleDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction("handles", "readonly");
+        const req = tx.objectStore("handles").get("repos_config");
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function updateFileStatusBadge() {
+    if (!els.cfgFileStatus) return;
+    if (configFileHandle) {
+      els.cfgFileStatus.textContent = `Vinculado: ${configFileHandle.name}`;
+      els.cfgFileStatus.classList.add("linked");
+    } else if ("showOpenFilePicker" in window) {
+      els.cfgFileStatus.textContent = "Sem arquivo vinculado (pode vincular repos.config.json ou baixar)";
+      els.cfgFileStatus.classList.remove("linked");
+    } else {
+      els.cfgFileStatus.textContent = "Modo estático (salva via download de repos.config.json)";
+      els.cfgFileStatus.classList.remove("linked");
+    }
+  }
+
+  function buildDraftFromStats(data) {
+    const domains = (data.domains || []).map((dom) => ({
+      id: dom.id,
+      label: dom.label,
+      color: dom.color,
+      repos: (data.repos || [])
+        .filter((r) => r.domainId === dom.id)
+        .map((r) => ({ name: r.name, enabled: true }))
+    }));
+    const devs = getTeamLogins(data).map((login) => {
+      const u = data.users?.[login];
+      return {
+        login,
+        displayName: u?.name || login,
+        emails: [],
+        names: []
+      };
+    });
+    return normalizeConfigObject({ org: data.org || "", devs, domains });
+  }
+
+  async function loadEditableConfig() {
+    if (configFileHandle) {
+      try {
+        const perm = await configFileHandle.queryPermission({ mode: "read" });
+        if (perm === "granted") {
+          const file = await configFileHandle.getFile();
+          configDraft = normalizeConfigObject(JSON.parse(await file.text()));
+          return;
+        }
+      } catch {}
+    }
+
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.configDraft);
+      if (saved) {
+        configDraft = normalizeConfigObject(JSON.parse(saved));
+        return;
+      }
+    } catch {}
+
+    if (state.data) {
+      configDraft = buildDraftFromStats(state.data);
+      return;
+    }
+
+    try {
+      const res = await fetch("./repos.config.example.json", { cache: "no-store" });
+      if (res.ok) {
+        configDraft = normalizeConfigObject(await res.json());
+        return;
+      }
+    } catch {}
+
+    configDraft = normalizeConfigObject({
+      org: "",
+      devs: [],
+      domains: [{ id: "backend", label: "Backend", color: "#8B5CF6", repos: [] }]
+    });
+  }
+
+  function persistConfigDraftLocal() {
+    if (!configDraft) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.configDraft, JSON.stringify(configDraft));
+    } catch {}
+  }
+
+  function renderConfigModal() {
+    if (!configDraft) return;
+    updateFileStatusBadge();
+    els.cfgOrgInput.value = configDraft.org || "";
+    els.cfgSaveFeedback.textContent = "";
+
+    // Domains list
+    els.cfgDomainsList.innerHTML = configDraft.domains.length
+      ? configDraft.domains
+          .map(
+            (dom, idx) => `
+          <div class="cfg-item" data-dom-idx="${idx}">
+            <div class="cfg-item-main">
+              <span class="lang-dot" style="background:${esc(dom.color)};width:10px;height:10px;"></span>
+              <span class="cfg-item-title">${esc(dom.label)}</span>
+              <span class="cfg-item-meta">${esc(dom.id)} · ${dom.repos.length} repos</span>
+            </div>
+            <div class="cfg-item-actions">
+              <button type="button" class="cfg-mini-btn danger" data-remove-dom="${idx}">Remover</button>
+            </div>
+          </div>`
+          )
+          .join("")
+      : `<div class="cfg-hint">Nenhum domínio cadastrado.</div>`;
+
+    els.cfgRepoDomain.innerHTML = configDraft.domains
+      .map((dom) => `<option value="${esc(dom.id)}">${esc(dom.label)}</option>`)
+      .join("");
+
+    // Repos flattened across domains
+    const repoRows = [];
+    configDraft.domains.forEach((dom, dIdx) => {
+      dom.repos.forEach((repo, rIdx) => {
+        repoRows.push({ dom, dIdx, repo, rIdx });
+      });
+    });
+
+    els.cfgReposList.innerHTML = repoRows.length
+      ? repoRows
+          .map(
+            ({ dom, dIdx, repo, rIdx }) => `
+          <div class="cfg-item ${repo.enabled ? "" : "disabled"}">
+            <div class="cfg-item-main">
+              <span class="lang-dot" style="background:${esc(dom.color)}"></span>
+              <span class="cfg-item-title">${esc(repo.name)}</span>
+              <span class="cfg-item-meta">${esc(dom.label)}</span>
+            </div>
+            <div class="cfg-item-actions">
+              <button type="button" class="cfg-mini-btn ${repo.enabled ? "active" : ""}" data-toggle-repo="${dIdx}:${rIdx}">
+                ${repo.enabled ? "Conectado" : "Desconectado"}
+              </button>
+              <button type="button" class="cfg-mini-btn danger" data-remove-repo="${dIdx}:${rIdx}">Remover</button>
+            </div>
+          </div>`
+          )
+          .join("")
+      : `<div class="cfg-hint">Nenhum projeto conectado ainda.</div>`;
+
+    // Devs list
+    els.cfgDevsList.innerHTML = configDraft.devs.length
+      ? configDraft.devs
+          .map((dev, idx) => {
+            const aliasCount = dev.emails.length + dev.names.length;
+            return `
+          <div class="cfg-item">
+            <div class="cfg-item-main">
+              <span class="cfg-item-title">${esc(dev.displayName || dev.login)}</span>
+              <span class="cfg-item-meta">@${esc(dev.login)}${aliasCount ? ` · ${aliasCount} aliases` : ""}</span>
+            </div>
+            <div class="cfg-item-actions">
+              <button type="button" class="cfg-mini-btn danger" data-remove-dev="${idx}">Remover</button>
+            </div>
+          </div>`;
+          })
+          .join("")
+      : `<div class="cfg-hint">Nenhum dev cadastrado (o dashboard exibirá todos os contribuidores dos projetos).</div>`;
+
+    // Wire dynamic buttons inside modal lists
+    els.cfgDomainsList.querySelectorAll("[data-remove-dom]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.removeDom);
+        configDraft.domains.splice(idx, 1);
+        persistConfigDraftLocal();
+        renderConfigModal();
+      });
+    });
+
+    els.cfgReposList.querySelectorAll("[data-toggle-repo]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [dIdx, rIdx] = btn.dataset.toggleRepo.split(":").map(Number);
+        const item = configDraft.domains[dIdx]?.repos[rIdx];
+        if (!item) return;
+        item.enabled = !item.enabled;
+        persistConfigDraftLocal();
+        renderConfigModal();
+      });
+    });
+
+    els.cfgReposList.querySelectorAll("[data-remove-repo]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [dIdx, rIdx] = btn.dataset.removeRepo.split(":").map(Number);
+        configDraft.domains[dIdx]?.repos.splice(rIdx, 1);
+        persistConfigDraftLocal();
+        renderConfigModal();
+      });
+    });
+
+    els.cfgDevsList.querySelectorAll("[data-remove-dev]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.removeDev);
+        configDraft.devs.splice(idx, 1);
+        persistConfigDraftLocal();
+        renderConfigModal();
+      });
+    });
+  }
+
+  async function openConfigModal() {
+    await loadEditableConfig();
+    renderConfigModal();
+    els.configModal.classList.remove("hidden");
+  }
+
+  function closeConfigModal() {
+    els.configModal.classList.add("hidden");
+  }
+
+  function downloadConfigJson(cfg) {
+    const blob = new Blob([`${JSON.stringify(cfg, null, 2)}\n`], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "repos.config.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function saveConfigToDiskOrDownload() {
+    if (!configDraft) return;
+    configDraft.org = els.cfgOrgInput.value.trim();
+    persistConfigDraftLocal();
+    const serialized = `${JSON.stringify(configDraft, null, 2)}\n`;
+
+    if (configFileHandle) {
+      try {
+        let perm = await configFileHandle.queryPermission({ mode: "readwrite" });
+        if (perm !== "granted") {
+          perm = await configFileHandle.requestPermission({ mode: "readwrite" });
+        }
+        if (perm === "granted") {
+          const writable = await configFileHandle.createWritable();
+          await writable.write(serialized);
+          await writable.close();
+          els.cfgSaveFeedback.textContent = "Salvo em repos.config.json! Rode python collect.py.";
+          return;
+        }
+      } catch (err) {
+        els.cfgSaveFeedback.textContent = `Falha ao gravar arquivo (${err.message}); baixando cópia...`;
+      }
+    }
+
+    downloadConfigJson(configDraft);
+    els.cfgSaveFeedback.textContent = "repos.config.json baixado! Salve na pasta e rode python collect.py.";
+  }
+
+  function bindConfigEvents() {
+    els.btnOpenConfig?.addEventListener("click", openConfigModal);
+    els.btnCloseConfig?.addEventListener("click", closeConfigModal);
+    els.configModal?.addEventListener("click", (e) => {
+      if (e.target === els.configModal) closeConfigModal();
+    });
+
+    els.cfgOrgInput?.addEventListener("input", () => {
+      if (configDraft) {
+        configDraft.org = els.cfgOrgInput.value.trim();
+        persistConfigDraftLocal();
+      }
+    });
+
+    els.btnLinkConfig?.addEventListener("click", async () => {
+      if (!("showOpenFilePicker" in window)) {
+        els.cfgSaveFeedback.textContent = "Seu navegador não suporta escrita direta; use Exportar/Importar JSON.";
+        return;
+      }
+      try {
+        const [handle] = await window.showOpenFilePicker({
+          multiple: false,
+          types: [{ description: "JSON Config", accept: { "application/json": [".json"] } }]
+        });
+        if (!handle) return;
+        configFileHandle = handle;
+        await saveStoredFileHandle(handle);
+        const file = await handle.getFile();
+        configDraft = normalizeConfigObject(JSON.parse(await file.text()));
+        persistConfigDraftLocal();
+        renderConfigModal();
+        els.cfgSaveFeedback.textContent = `Arquivo ${handle.name} vinculado!`;
+      } catch (err) {
+        if (err?.name !== "AbortError") {
+          els.cfgSaveFeedback.textContent = `Erro ao vincular: ${err.message}`;
+        }
+      }
+    });
+
+    els.cfgImportInput?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        configDraft = normalizeConfigObject(JSON.parse(await file.text()));
+        persistConfigDraftLocal();
+        renderConfigModal();
+        els.cfgSaveFeedback.textContent = "Configuração importada!";
+      } catch (err) {
+        els.cfgSaveFeedback.textContent = `JSON inválido: ${err.message}`;
+      } finally {
+        e.target.value = "";
+      }
+    });
+
+    els.btnExportConfig?.addEventListener("click", () => {
+      if (!configDraft) return;
+      configDraft.org = els.cfgOrgInput.value.trim();
+      persistConfigDraftLocal();
+      downloadConfigJson(configDraft);
+      els.cfgSaveFeedback.textContent = "repos.config.json exportado.";
+    });
+
+    els.cfgAddDomainForm?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!configDraft) return;
+      const label = els.cfgDomainLabel.value.trim();
+      const color = els.cfgDomainColor.value || "#3B82F6";
+      if (!label) return;
+      let id = slugifyId(label);
+      while (configDraft.domains.some((d) => d.id === id)) {
+        id = `${id}-2`;
+      }
+      configDraft.domains.push({ id, label, color, repos: [] });
+      els.cfgDomainLabel.value = "";
+      persistConfigDraftLocal();
+      renderConfigModal();
+    });
+
+    els.cfgAddRepoForm?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!configDraft) return;
+      const repoName = els.cfgRepoName.value.trim();
+      const domId = els.cfgRepoDomain.value;
+      if (!repoName || !domId) return;
+      const dom = configDraft.domains.find((d) => d.id === domId);
+      if (!dom) return;
+      const exists = dom.repos.some((r) => r.name.toLowerCase() === repoName.toLowerCase());
+      if (!exists) {
+        dom.repos.push({ name: repoName, enabled: true });
+      }
+      els.cfgRepoName.value = "";
+      persistConfigDraftLocal();
+      renderConfigModal();
+    });
+
+    els.cfgAddDevForm?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!configDraft) return;
+      const login = els.cfgDevLogin.value.trim().replace(/^@/, "");
+      if (!login) return;
+      const displayName = els.cfgDevName.value.trim() || login;
+      const splitCsv = (val) =>
+        String(val || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      const emails = splitCsv(els.cfgDevEmails.value);
+      const names = splitCsv(els.cfgDevNames.value);
+
+      const existing = configDraft.devs.find((d) => d.login.toLowerCase() === login.toLowerCase());
+      if (existing) {
+        existing.displayName = displayName;
+        existing.emails = Array.from(new Set([...existing.emails, ...emails]));
+        existing.names = Array.from(new Set([...existing.names, ...names]));
+      } else {
+        configDraft.devs.push({ login, displayName, emails, names });
+      }
+      els.cfgDevLogin.value = "";
+      els.cfgDevName.value = "";
+      els.cfgDevEmails.value = "";
+      els.cfgDevNames.value = "";
+      persistConfigDraftLocal();
+      renderConfigModal();
+    });
+
+    els.btnCopyCollectCmd?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(els.cfgCollectCmd.textContent.trim());
+        els.cfgSaveFeedback.textContent = "Comando copiado!";
+      } catch {}
+    });
+
+    els.btnSaveConfig?.addEventListener("click", saveConfigToDiskOrDownload);
+  }
+
   function bindEvents() {
     document.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         els.globalSearch.focus();
       }
+      if (e.key === "Escape" && !els.configModal.classList.contains("hidden")) {
+        closeConfigModal();
+      }
     });
 
     els.globalSearch.addEventListener("input", () => {
       state.searchQuery = els.globalSearch.value;
+      if (!state.data) return;
       const ctx = computeContext();
       renderLeaderboard(ctx);
       renderRepos(ctx);
@@ -1360,18 +2070,37 @@
       renderAll();
     });
 
-    els.userFilter.addEventListener("change", () => {
-      state.user = els.userFilter.value;
-      els.toggleMe.classList.toggle("active", state.user === state.data?.me);
+    els.focusUserSelect?.addEventListener("change", () => {
+      const val = els.focusUserSelect.value;
+      if (!val) return;
+      setFocusUser(val);
       renderAll();
     });
 
-    els.toggleMe.addEventListener("click", () => {
-      const meKey = state.data?.me;
-      if (!meKey) return;
-      state.user = state.user === meKey ? "all" : meKey;
-      els.userFilter.value = state.user;
-      els.toggleMe.classList.toggle("active", state.user === meKey);
+    els.toggleFocusOnly?.addEventListener("click", () => {
+      if (!state.focusUser) return;
+      state.focusOnly = !state.focusOnly;
+      syncFocusUi();
+      renderAll();
+    });
+
+    els.userFilter.addEventListener("change", () => {
+      const val = els.userFilter.value;
+      if (val === "all") {
+        state.focusOnly = false;
+      } else {
+        setFocusUser(val);
+        state.focusOnly = true;
+      }
+      syncFocusUi();
+      renderAll();
+    });
+
+    els.toggleTeam?.addEventListener("click", () => {
+      state.teamOnly = !state.teamOnly;
+      resolveFocusUser();
+      populateUserSelect();
+      syncFocusUi();
       renderAll();
     });
 
@@ -1379,7 +2108,9 @@
       state.includeBots = !state.includeBots;
       els.toggleBots.classList.toggle("active", state.includeBots);
       els.botsLabel.textContent = state.includeBots ? "Bots on" : "Bots off";
+      resolveFocusUser();
       populateUserSelect();
+      syncFocusUi();
       renderAll();
     });
 
@@ -1388,14 +2119,19 @@
       els.togglePrivacy.classList.toggle("active", state.privacyMode);
       populateRepoSelect();
       populateUserSelect();
+      syncFocusUi();
       renderAll();
+    });
+
+    els.btnReloadData?.addEventListener("click", () => {
+      loadStatsSnapshot({ silent: false });
     });
 
     els.heatmapMode.querySelectorAll("button").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.heatmapMode = btn.dataset.mode;
         els.heatmapMode.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
-        renderHeatmap(computeContext());
+        if (state.data) renderHeatmap(computeContext());
       });
     });
 
@@ -1415,45 +2151,78 @@
       btn.addEventListener("click", () => {
         state.velocityMode = btn.dataset.mode;
         els.velocityMetricMode.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
-        renderVelocityChart(computeContext());
+        if (state.data) renderVelocityChart(computeContext());
       });
     });
+
+    bindConfigEvents();
+  }
+
+  async function loadStatsSnapshot({ silent = false } = {}) {
+    try {
+      const res = await fetch("./data/stats.json", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+
+      if (silent && state.data?.generatedAt && data.generatedAt === state.data.generatedAt) {
+        return;
+      }
+
+      const isFirstLoad = !state.data;
+      state.data = data;
+      privacyMaps = buildPrivacyMaps(data);
+      els.errorBanner.classList.add("hidden");
+
+      const teamLogins = getTeamLogins(data);
+      if (isFirstLoad) {
+        state.teamOnly = teamLogins.length > 0;
+      } else if (teamLogins.length === 0) {
+        state.teamOnly = false;
+      }
+
+      resolveFocusUser();
+
+      const genDate = new Date(data.generatedAt).toLocaleString("pt-BR");
+      els.snapshotMeta.textContent = `${data.org || "Workspace"} — atualizado em ${genDate}`;
+
+      populateFilterControls();
+      renderAll();
+    } catch (err) {
+      if (silent && state.data) return;
+      els.snapshotMeta.textContent = "Aguardando primeira coleta (data/stats.json)";
+      els.errorBanner.classList.remove("hidden");
+      els.errorBanner.innerHTML = `
+        <strong>Nenhum snapshot encontrado em <code>data/stats.json</code> (${esc(err.message)}).</strong><br/>
+        Configure seus projetos e devs clicando abaixo para gerar/vincular o <code>repos.config.json</code> e depois rode <code>python collect.py</code> (ou agende com <code>schedule.ps1</code> / <code>schedule.sh</code>).
+        <div class="onboarding-actions">
+          <button type="button" class="cta-pill active" id="btn-onboarding-config">Configurar Projetos &amp; Devs</button>
+          <button type="button" class="cta-pill" id="btn-onboarding-retry">Tentar carregar novamente</button>
+        </div>
+      `;
+      document.getElementById("btn-onboarding-config")?.addEventListener("click", openConfigModal);
+      document.getElementById("btn-onboarding-retry")?.addEventListener("click", () => {
+        loadStatsSnapshot({ silent: false });
+      });
+    }
   }
 
   async function init() {
     let savedAccent = "#3B82F6";
     try {
-      savedAccent = localStorage.getItem("leds_insights_accent") || "#3B82F6";
+      savedAccent = localStorage.getItem(STORAGE_KEYS.accent) || "#3B82F6";
     } catch {}
     applyAccentColor(savedAccent, false);
 
+    configFileHandle = await loadStoredFileHandle();
     bindEvents();
+    await loadStatsSnapshot({ silent: false });
 
-    try {
-      const res = await fetch("./data/stats.json", { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      state.data = data;
-      privacyMaps = buildPrivacyMaps(data);
-
-      const genDate = new Date(data.generatedAt).toLocaleString("pt-BR");
-      els.snapshotMeta.textContent = `${data.org} — atualizado em ${genDate}`;
-      if (data.me) {
-        els.toggleMe.textContent = `Apenas ${data.me}`;
-        const hmMeBtn = els.heatmapMode.querySelector('button[data-mode="me"]');
-        if (hmMeBtn) hmMeBtn.textContent = data.me;
+    // Poll every 60s for new snapshots written by the scheduled collect.py worker
+    setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadStatsSnapshot({ silent: true });
       }
-
-      populateFilterControls();
-      renderAll();
-    } catch (err) {
-      els.snapshotMeta.textContent = "Falha ao carregar data/stats.json";
-      els.errorBanner.classList.remove("hidden");
-      els.errorBanner.innerHTML = `
-        <strong>Não foi possível carregar <code>data/stats.json</code> (${esc(err.message)}).</strong><br/>
-        Execute <code>python collect.py</code> e sirva esta pasta por HTTP local (ex.: <code>powershell -ExecutionPolicy Bypass -File .\\serve.ps1</code>).
-      `;
-    }
+    }, 60_000);
   }
 
   init();

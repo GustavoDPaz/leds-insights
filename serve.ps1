@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 if ($Refresh -or -not (Test-Path ".\data\stats.json")) {
-    Write-Host "Coletando dados de leds-conectafapes via gh CLI..." -ForegroundColor Cyan
+    Write-Host "Coletando dados configurados via gh CLI..." -ForegroundColor Cyan
     python .\collect.py
 }
 

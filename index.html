@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LEDS Insights — leds-conectafapes</title>
+  <title>LEDS Insights</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -46,8 +46,24 @@
           <button type="button" data-period="all" class="active">Tudo</button>
         </div>
 
-        <button type="button" id="toggle-me" class="cta-pill" title="Focar apenas nas minhas estatísticas">
-          Apenas meu usuário
+        <div class="focus-control" title="Escolher dev em foco para o card principal e comparativos">
+          <span class="focus-avatar-mini" id="focus-avatar-mini" aria-hidden="true">?</span>
+          <select id="focus-user-select" class="focus-select" aria-label="Escolher dev em foco">
+            <option value="">Escolher dev</option>
+          </select>
+        </div>
+
+        <button type="button" id="toggle-focus-only" class="cta-pill" title="Mostrar apenas o dev em foco em todo o painel">
+          Apenas em foco
+        </button>
+
+        <button type="button" id="toggle-team" class="icon-btn hidden" title="Alternar entre devs do time configurado e todos os contribuidores" aria-label="Filtrar por time">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+          <span class="icon-btn-label" id="team-label">Só time</span>
         </button>
 
         <div class="accent-picker" id="accent-picker" role="group" aria-label="Cor de destaque">
@@ -76,6 +92,21 @@
             <circle cx="12" cy="12" r="3" />
           </svg>
         </button>
+
+        <button type="button" id="btn-reload-data" class="icon-btn" title="Recarregar snapshot (data/stats.json)" aria-label="Recarregar snapshot">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v6h-6" />
+          </svg>
+        </button>
+
+        <button type="button" id="btn-open-config" class="icon-btn" title="Conectar projetos, domínios e devs" aria-label="Configurar workspace">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+          <span class="icon-btn-label">Projetos &amp; Devs</span>
+        </button>
       </div>
     </header>
 
@@ -93,9 +124,9 @@
                 <path d="M5 20a7 7 0 0 1 14 0" />
               </svg>
             </span>
-            <h2 id="me-heading">Meu perfil</h2>
+            <h2 id="me-heading">Perfil em foco</h2>
           </div>
-          <span class="pill-badge" id="me-rank-badge">#— na org</span>
+          <span class="pill-badge" id="me-rank-badge">#— no escopo</span>
         </div>
 
         <div class="triple-metrics" id="me-triple-metrics"></div>
@@ -194,7 +225,7 @@
           <div class="heatmap-controls">
             <div class="segmented segmented-sm" id="heatmap-mode">
               <button type="button" data-mode="org" class="active">Organização</button>
-              <button type="button" data-mode="me">Meu usuário</button>
+              <button type="button" data-mode="me">Dev em foco</button>
             </div>
             <div class="heatmap-legend">
               <span>Menos</span>
@@ -294,6 +325,95 @@
         <div class="table-scroll" id="repo-table-wrap"></div>
       </article>
     </main>
+  </div>
+
+  <div id="config-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="config-modal-title">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <div>
+          <h2 id="config-modal-title">Configurar Projetos, Domínios e Devs</h2>
+          <p class="modal-sub">Edite o <code>repos.config.json</code> pela interface para o próximo ciclo do <code>collect.py</code>.</p>
+        </div>
+        <button type="button" id="btn-close-config" class="icon-btn" aria-label="Fechar configuração">✕</button>
+      </div>
+
+      <div class="modal-file-bar">
+        <span class="file-status-pill" id="cfg-file-status">Sem arquivo vinculado (salva via download)</span>
+        <div class="modal-file-actions">
+          <button type="button" id="btn-link-config" class="icon-btn">Vincular repos.config.json</button>
+          <label class="icon-btn" style="cursor:pointer;">
+            Importar JSON
+            <input type="file" id="cfg-import-input" accept=".json,application/json" hidden />
+          </label>
+          <button type="button" id="btn-export-config" class="icon-btn">Baixar JSON</button>
+        </div>
+      </div>
+
+      <div class="modal-body">
+        <section class="cfg-section">
+          <div class="cfg-section-head">
+            <h3>Organização padrão</h3>
+            <span class="cfg-hint">Usada quando o projeto for informado sem prefixo <code>org/repo</code></span>
+          </div>
+          <div class="cfg-row">
+            <input type="text" id="cfg-org-input" class="cfg-input" placeholder="ex: minha-organizacao" />
+          </div>
+        </section>
+
+        <section class="cfg-section">
+          <div class="cfg-section-head">
+            <h3>Domínios</h3>
+            <span class="cfg-hint">Agrupam os repositórios no radar e nos gráficos de fluxo</span>
+          </div>
+          <div id="cfg-domains-list" class="cfg-list"></div>
+          <form id="cfg-add-domain-form" class="cfg-inline-form">
+            <input type="text" id="cfg-domain-label" class="cfg-input" placeholder="Novo domínio (ex: Mobile)" required />
+            <input type="color" id="cfg-domain-color" class="cfg-color-input" value="#3B82F6" title="Cor do domínio" />
+            <button type="submit" class="cta-pill">+ Domínio</button>
+          </form>
+        </section>
+
+        <section class="cfg-section">
+          <div class="cfg-section-head">
+            <h3>Projetos conectados</h3>
+            <span class="cfg-hint">Conecte ou desconecte repositórios (<code>repo</code> ou <code>outra-org/repo</code>)</span>
+          </div>
+          <div id="cfg-repos-list" class="cfg-list"></div>
+          <form id="cfg-add-repo-form" class="cfg-inline-form">
+            <input type="text" id="cfg-repo-name" class="cfg-input" placeholder="nome-do-repo ou org/nome-do-repo" required />
+            <select id="cfg-repo-domain" class="select-control"></select>
+            <button type="submit" class="cta-pill">+ Conectar projeto</button>
+          </form>
+        </section>
+
+        <section class="cfg-section">
+          <div class="cfg-section-head">
+            <h3>Devs do time</h3>
+            <span class="cfg-hint">Restringe/destaca o time e unifica e-mails/nomes de commit</span>
+          </div>
+          <div id="cfg-devs-list" class="cfg-list"></div>
+          <form id="cfg-add-dev-form" class="cfg-dev-form">
+            <input type="text" id="cfg-dev-login" class="cfg-input" placeholder="Login GitHub (ex: maria-dev)" required />
+            <input type="text" id="cfg-dev-name" class="cfg-input" placeholder="Nome de exibição (opcional)" />
+            <input type="text" id="cfg-dev-emails" class="cfg-input" placeholder="E-mails de commit (separados por vírgula)" />
+            <input type="text" id="cfg-dev-names" class="cfg-input" placeholder="Nomes no git (separados por vírgula)" />
+            <button type="submit" class="cta-pill">+ Adicionar dev</button>
+          </form>
+        </section>
+      </div>
+
+      <div class="modal-foot">
+        <div class="modal-cmd-hint">
+          <span>Depois de salvar, rode:</span>
+          <code id="cfg-collect-cmd">python collect.py</code>
+          <button type="button" id="btn-copy-collect-cmd" class="icon-btn">Copiar</button>
+        </div>
+        <div class="modal-foot-actions">
+          <span id="cfg-save-feedback" class="cfg-feedback"></span>
+          <button type="button" id="btn-save-config" class="cta-pill active">Salvar configuração</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="tooltip" class="floating-tooltip hidden" role="status"></div>
